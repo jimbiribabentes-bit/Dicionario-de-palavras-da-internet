@@ -1,0 +1,248 @@
+import pygame
+import sys
+import math
+
+# =========================
+# CONFIGURAÇÕES
+# =========================
+
+FPS = 60
+DURATION = 12.0
+
+pygame.init()
+
+# Tela cheia
+screen = pygame.display.set_mode((0, 0), pygame.FULLSCREEN)
+pygame.display.set_caption("RIQUE DEV")
+
+WIDTH, HEIGHT = screen.get_size()
+
+clock = pygame.time.Clock()
+
+# Cores
+BLACK = (0, 0, 0)
+BLUE = (30, 130, 255)
+WHITE = (220, 240, 255)
+
+# =========================
+# ROSA ASCII
+# =========================
+
+ROSE = r"""
+       :                       ..,,..    ...,,..
+      ,%,                .. ,#########::#########:,
+      :#%%,           ,,:',####%%%%%%##:`::%%%%####,
+     ,##%%%%,      ,##%% ,##%%%:::::''%' `::::%%####,
+     %###%%;;,   ,###%%:,##%%:::''    '  . .`:::%%###,
+    :####%%;;:: ,##%:' ,#%::''   .,,,..    . .`::%%%##,
+    %####%;;::,##%:' ,##%''  ,%%########%     . `:::%%##,
+    ######:::,##%:',####:  ,##%%:''     `%%,     .`::%%##,
+    :#####%:'##%:',#####' ,###%' ,%%%%,%%,'%,     . ::%%###,,..
+     #####%:,#%:'#######  %%:'%  %'  `%% %% %%,.     '::%%#######,
+     `####%,#%:',####### ::' %   ' ,%%%%%%, ::%%.    . '::%%######
+      `###'##%: ######## ,.   %%  %%,   ':: `:%%%  :  . .:::%%###'
+      ,,::,###  %%%%%### ::  % %% '%%%,.::: .:%%%   #.  . ::%%%#'
+,,,:::%%##:;#   `%%%%%## :% ,%, %   ':%%:'  #%%%' ,.:##.  ::%#'
+::%%#####% %%:::  :::%%% `%%,'%%     ..,,%####' :%# `::##, ''
+###%%::'###%::: .   `:::, `::,,%%%######%%'',::%##' ,:::%##
+''''   ,####%:::. .  `::%,     '':%%::' .,::%%%#'   :::%%%##,
+      :#%%'##%:::.  . . "%::,,.. ..,,,,::%%%###'  ,:%%%%####'
+     ,###%%'###%:::: . . `::::::::::%%%#####'   ,::%####:'
+     %###%%;'###%::::.   .`::%%%%%%%#####:'  ,,::%%##:'
+     ####%;:;'####%:::::.   `:%######::'  ,,:::%%###
+     %####;:;'######%%::::.           ,::::%%%####'
+     `####%;:'`#########%%:::....,,:::%%%#######'
+        ;#####;;'..;;:::#########::%%#########:"'
+                       ~~~~``````''''~~~
+"""
+
+# =========================
+# FONTE
+# =========================
+
+font_rose = pygame.font.SysFont("Consolas", 8)
+font_title = pygame.font.SysFont("Consolas", 48, bold=True)
+font_status = pygame.font.SysFont("Consolas", 18)
+
+# =========================
+# CRIAR ROSA
+# =========================
+
+lines = ROSE.splitlines()
+
+char_width, char_height = font_rose.size("#")
+
+rose_width = max(len(line) for line in lines) * char_width
+rose_height = len(lines) * char_height
+
+rose_surface = pygame.Surface(
+    (rose_width, rose_height),
+    pygame.SRCALPHA
+)
+
+for y, line in enumerate(lines):
+    for x, char in enumerate(line):
+
+        if char != " ":
+
+            brightness = (x * 3 + y * 7) % 35
+
+            red = min(255, 20 + brightness)
+            green = min(255, 100 + brightness)
+            blue = min(255, 220 + brightness)
+
+            color = (red, green, blue)
+
+            text = font_rose.render(char, True, color)
+
+            rose_surface.blit(
+                text,
+                (x * char_width, y * char_height)
+            )
+
+# =========================
+# GLOW DA ROSA
+# =========================
+
+glow = pygame.Surface(
+    (rose_width + 40, rose_height + 40),
+    pygame.SRCALPHA
+)
+
+glow.blit(
+    rose_surface,
+    (20, 20)
+)
+
+# =========================
+# FUNÇÃO DE ALPHA
+# =========================
+
+def set_alpha(surface, alpha):
+    surface.set_alpha(max(0, min(255, int(alpha))))
+
+
+# =========================
+# LOOP PRINCIPAL
+# =========================
+
+start_time = pygame.time.get_ticks() / 1000
+
+running = True
+
+while running:
+
+    current_time = pygame.time.get_ticks() / 1000
+    elapsed = current_time - start_time
+
+    # =========================
+    # FECHAR AOS 12 SEGUNDOS
+    # =========================
+
+    if elapsed >= DURATION:
+        running = False
+        continue
+
+    # =========================
+    # EVENTOS
+    # =========================
+
+    for event in pygame.event.get():
+
+        if event.type == pygame.QUIT:
+            running = False
+
+        # ESC também permite fechar
+        if event.type == pygame.KEYDOWN:
+            if event.key == pygame.K_ESCAPE:
+                running = False
+
+    # =========================
+    # FUNDO
+    # =========================
+
+    screen.fill(BLACK)
+
+    # =========================
+    # FADE OUT
+    # =========================
+
+    # Fica completamente visível por 4 segundos.
+    # Depois desaparece lentamente até os 12 segundos.
+
+    if elapsed < 4:
+        alpha = 255
+    else:
+        fade_progress = (elapsed - 4) / 8
+        alpha = 255 * (1 - fade_progress)
+
+    # =========================
+    # ROSA
+    # =========================
+
+    rose_x = (WIDTH - rose_width) // 2
+    rose_y = (HEIGHT - rose_height) // 2 - 30
+
+    set_alpha(rose_surface, alpha)
+
+    screen.blit(
+        rose_surface,
+        (rose_x, rose_y)
+    )
+
+    # =========================
+    # RIQUE DEV
+    # =========================
+
+    title = font_title.render(
+        "RIQUE DEV",
+        True,
+        WHITE
+    )
+
+    title.set_alpha(int(alpha))
+
+    title_rect = title.get_rect()
+
+    title_rect.center = (
+        WIDTH // 2,
+        HEIGHT // 2 + 250
+    )
+
+    screen.blit(title, title_rect)
+
+    # =========================
+    # STATUS
+    # =========================
+
+    status_text = font_status.render(
+        "SYSTEM INITIALIZED",
+        True,
+        BLUE
+    )
+
+    status_text.set_alpha(int(alpha))
+
+    status_rect = status_text.get_rect()
+
+    status_rect.center = (
+        WIDTH // 2,
+        HEIGHT - 50
+    )
+
+    screen.blit(status_text, status_rect)
+
+    # =========================
+    # ATUALIZAR
+    # =========================
+
+    pygame.display.flip()
+
+    clock.tick(FPS)
+
+# =========================
+# ENCERRAR
+# =========================
+
+pygame.quit()
+sys.exit()
