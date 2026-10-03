@@ -1,0 +1,1465 @@
+import pygame
+import random
+import math
+import json
+import os
+import sys
+import copy
+
+# ============================================================
+# ENGLISH SOUL RPG
+# Um RPG 2D completo em um único arquivo.
+#
+# CONTROLES
+# ------------------------------------------------------------
+# WASD / SETAS  = andar
+# Z / ENTER     = confirmar/interagir
+# X / ESC       = voltar
+# C             = abrir inventário
+# F5            = salvar
+# F9            = carregar
+#
+# BATALHA
+# ------------------------------------------------------------
+# FIGHT = ataque com timing (pare a barra no centro)
+# ACT   = CHECK, TALK ou QUIZ de inglês (aumenta a MERCY)
+# ITEM  = usar item
+# MERCY = poupar (com MERCY em 100%) ou fugir
+# No desvio: SETAS/WASD movem o coração.
+#
+# Tudo é desenhado pelo Pygame. Nenhum sprite externo.
+# ============================================================
+
+
+# ============================================================
+# CONFIGURAÇÕES
+# ============================================================
+
+WIDTH = 960
+HEIGHT = 640
+FPS = 60
+TITLE = "ENGLISH SOUL RPG"
+SAVE_FILE = "english_soul_save.json"
+TILE = 40
+PLAYER_SPEED = 3
+
+pygame.mixer.pre_init(22050, -16, 1, 512)
+pygame.init()
+
+SCREEN = pygame.display.set_mode((WIDTH, HEIGHT))
+pygame.display.set_caption(TITLE)
+CLOCK = pygame.time.Clock()
+
+
+# ============================================================
+# CORES
+# ============================================================
+
+BLACK = (8, 8, 12)
+WHITE = (245, 245, 250)
+DARK = (18, 20, 30)
+DARK2 = (25, 28, 42)
+GRAY = (100, 105, 120)
+LIGHT_GRAY = (180, 185, 200)
+RED = (240, 60, 70)
+LIGHT_RED = (255, 110, 120)
+GREEN = (70, 220, 120)
+LIGHT_GREEN = (120, 255, 160)
+BLUE = (70, 130, 255)
+YELLOW = (255, 220, 70)
+ORANGE = (255, 150, 60)
+PURPLE = (170, 100, 255)
+CYAN = (70, 230, 230)
+
+
+# ============================================================
+# FONTES
+# ============================================================
+
+FONT_SMALL = pygame.font.SysFont("arial", 20)
+FONT = pygame.font.SysFont("arial", 26)
+FONT_BOLD = pygame.font.SysFont("arial", 28, bold=True)
+FONT_BIG = pygame.font.SysFont("arial", 42, bold=True)
+
+
+# ============================================================
+# UTILIDADES
+# ============================================================
+
+def clamp(value, minimum, maximum):
+    return max(minimum, min(maximum, value))
+
+
+def draw_text(text, font, color, x, y, center=False):
+    surface = font.render(str(text), True, color)
+    rect = surface.get_rect()
+    if center:
+        rect.center = (int(x), int(y))
+    else:
+        rect.topleft = (int(x), int(y))
+    SCREEN.blit(surface, rect)
+    return rect
+
+
+def draw_center(text, font, color, y):
+    return draw_text(text, font, color, WIDTH // 2, y, True)
+
+
+def rounded_rect(color, rect, radius=10, border=0, border_color=None):
+    pygame.draw.rect(SCREEN, color, rect, border_radius=radius)
+    if border > 0:
+        pygame.draw.rect(SCREEN, border_color or WHITE, rect, border, border_radius=radius)
+
+
+def key_pressed(keys, *values):
+    return any(keys[key] for key in values)
+
+
+def wrap_text(text, font, max_width):
+    words = str(text).split(" ")
+    lines = []
+    current = ""
+    for word in words:
+        test = (current + " " + word).strip()
+        if font.size(test)[0] <= max_width:
+            current = test
+        else:
+            if current:
+                lines.append(current)
+            current = word
+    if current:
+        lines.append(current)
+    return lines
+
+
+def quit_game():
+    pygame.quit()
+    sys.exit()
+
+
+def is_confirm(key):
+    return key in (pygame.K_z, pygame.K_RETURN, pygame.K_KP_ENTER)
+
+
+def is_back(key):
+    return key in (pygame.K_x, pygame.K_ESCAPE)
+
+
+def is_up(key):
+    return key in (pygame.K_UP, pygame.K_w)
+
+
+def is_down(key):
+    return key in (pygame.K_DOWN, pygame.K_s)
+
+
+def is_left(key):
+    return key in (pygame.K_LEFT, pygame.K_a)
+
+
+def is_right(key):
+    return key in (pygame.K_RIGHT, pygame.K_d)
+
+
+# ============================================================
+# SOM
+# ============================================================
+
+_BEEP_CACHE = {}
+
+
+def sound_beep(frequency=600, duration=0.08):
+    try:
+        import numpy as np
+        key = (frequency, duration)
+        sound = _BEEP_CACHE.get(key)
+        if sound is None:
+            sample_rate = 22050
+            t = np.arange(int(sample_rate * duration)) / sample_rate
+            data = (np.sin(2 * np.pi * frequency * t) * 4000).astype(np.int16)
+            sound = pygame.mixer.Sound(buffer=data.tobytes())
+            _BEEP_CACHE[key] = sound
+        sound.play()
+    except Exception:
+        pass
+
+
+# ============================================================
+# SAVE DATA
+# ============================================================
+
+DEFAULT_SAVE = {
+    "player_name": "ALEX",
+    "level": 1,
+    "xp": 0,
+    "gold": 25,
+    "max_hp": 60,
+    "hp": 60,
+    "attack": 5,
+    "defense": 2,
+    "items": ["Cookie", "Potion"],
+    "flags": {},
+    "current_map": "town",
+    "x": 400,
+    "y": 300,
+    "wins": 0,
+    "kills": 0,
+    "chapter": 1
+}
+
+
+def load_save():
+    result = copy.deepcopy(DEFAULT_SAVE)
+    if not os.path.exists(SAVE_FILE):
+        return result
+    try:
+        with open(SAVE_FILE, "r", encoding="utf-8") as file:
+            data = json.load(file)
+        result.update(data)
+    except Exception:
+        return copy.deepcopy(DEFAULT_SAVE)
+    return result
+
+
+SAVE = load_save()
+
+
+def save_game():
+    try:
+        with open(SAVE_FILE, "w", encoding="utf-8") as file:
+            json.dump(SAVE, file, indent=4, ensure_ascii=False)
+        return True
+    except Exception:
+        return False
+
+
+def flag(name):
+    return SAVE["flags"].get(name, False)
+
+
+def set_flag(name, value=True):
+    SAVE["flags"][name] = value
+
+
+# ============================================================
+# XP / LEVEL
+# ============================================================
+
+def xp_required():
+    return SAVE["level"] * 50
+
+
+def add_xp(amount):
+    SAVE["xp"] += amount
+    leveled = False
+    while SAVE["xp"] >= xp_required():
+        SAVE["xp"] -= xp_required()
+        SAVE["level"] += 1
+        SAVE["max_hp"] += 8
+        SAVE["hp"] = SAVE["max_hp"]
+        SAVE["attack"] += 1
+        SAVE["defense"] += 1
+        leveled = True
+    return leveled
+
+
+# ============================================================
+# ENTIDADES DO MUNDO (definidas ANTES dos mapas)
+# ============================================================
+
+MAP_WIDTH = 24
+MAP_HEIGHT = 16
+
+
+class NPC:
+    def __init__(self, x, y, name, dialogue, color, shop=False, battle=None, hide_flag=None):
+        self.x = x
+        self.y = y
+        self.name = name
+        self.dialogue = dialogue
+        self.color = color
+        self.shop = shop
+        self.battle = battle          # nome do inimigo, se for um NPC de batalha
+        self.hide_flag = hide_flag    # some do mapa quando esta flag é verdadeira
+
+    def visible(self):
+        return not (self.hide_flag and flag(self.hide_flag))
+
+    def rect(self):
+        return pygame.Rect(self.x - 14, self.y - 18, 28, 36)
+
+    def draw(self, ox, oy):
+        x = int(self.x - ox)
+        y = int(self.y - oy)
+        pygame.draw.ellipse(SCREEN, (10, 10, 15), (x - 17, y + 12, 34, 10))
+        pygame.draw.rect(SCREEN, self.color, (x - 12, y - 8, 24, 25), border_radius=5)
+        pygame.draw.circle(SCREEN, (235, 195, 160), (x, y - 13), 11)
+        pygame.draw.circle(SCREEN, BLACK, (x - 4, y - 14), 2)
+        pygame.draw.circle(SCREEN, BLACK, (x + 4, y - 14), 2)
+
+
+class WorldObject:
+    def __init__(self, x, y, object_type, dialogue, item=None, flag_name=None):
+        self.x = x
+        self.y = y
+        self.type = object_type
+        self.dialogue = dialogue
+        self.item = item
+        self.flag_name = flag_name
+
+    @property
+    def opened(self):
+        return bool(self.flag_name and flag(self.flag_name))
+
+    def rect(self):
+        if self.type == "door":
+            return pygame.Rect(self.x - 20, self.y - 35, 40, 70)
+        return pygame.Rect(self.x - 18, self.y - 14, 36, 28)
+
+    def draw(self, ox, oy):
+        x = int(self.x - ox)
+        y = int(self.y - oy)
+        if self.type == "chest":
+            color = YELLOW if not self.opened else (120, 90, 30)
+            pygame.draw.rect(SCREEN, color, (x - 18, y - 12, 36, 25), border_radius=5)
+            pygame.draw.line(SCREEN, BLACK, (x - 18, y), (x + 18, y), 3)
+        elif self.type == "sign":
+            pygame.draw.rect(SCREEN, (110, 75, 40), (x - 15, y - 12, 30, 30))
+            pygame.draw.rect(SCREEN, (150, 110, 60), (x - 15, y - 12, 30, 12))
+        elif self.type == "door":
+            pygame.draw.rect(SCREEN, (70, 40, 100), (x - 20, y - 35, 40, 70), border_radius=8)
+            pygame.draw.circle(SCREEN, YELLOW, (x + 10, y), 3)
+
+
+class Exit:
+    def __init__(self, x, y, width, height, target, target_x, target_y):
+        self.rect = pygame.Rect(x, y, width, height)
+        self.target = target
+        self.target_x = target_x
+        self.target_y = target_y
+
+
+class MapData:
+    def __init__(self, name, title, color):
+        self.name = name
+        self.title = title
+        self.color = color
+        self.tiles = []
+        self.npcs = []
+        self.objects = []
+        self.exits = []
+
+    def generate_empty(self):
+        self.tiles = []
+        for y in range(MAP_HEIGHT):
+            row = []
+            for x in range(MAP_WIDTH):
+                if x == 0 or y == 0 or x == MAP_WIDTH - 1 or y == MAP_HEIGHT - 1:
+                    row.append("#")
+                else:
+                    row.append(".")
+            self.tiles.append(row)
+
+    def is_blocked(self, tx, ty):
+        if tx < 0 or ty < 0 or tx >= MAP_WIDTH or ty >= MAP_HEIGHT:
+            return True
+        return self.tiles[ty][tx] == "#"
+
+    def visible_npcs(self):
+        return [n for n in self.npcs if n.visible()]
+
+    def solids(self):
+        return [n.rect() for n in self.visible_npcs()] + [o.rect() for o in self.objects]
+
+
+# ============================================================
+# CRIAR MAPAS
+# ============================================================
+
+def create_town():
+    world = MapData("town", "LUMEN TOWN", (45, 70, 85))
+    world.generate_empty()
+
+    for y in range(2, 5):
+        for x in range(2, 6):
+            world.tiles[y][x] = "#"
+    for y in range(2, 5):
+        for x in range(18, 22):
+            world.tiles[y][x] = "#"
+
+    world.npcs.append(NPC(
+        320, 300, "MIRA",
+        [
+            "Ah... você finalmente chegou.",
+            "Este lugar costumava ser normal.",
+            "Até as palavras começarem a desaparecer.",
+            "Se você quiser voltar para casa,",
+            "vai precisar encontrar a ENGLISH SOUL."
+        ],
+        (255, 170, 190)
+    ))
+
+    world.npcs.append(NPC(
+        650, 260, "PROF. BYTE",
+        [
+            "WELCOME!",
+            "Sim, eu sei falar português.",
+            "Mas estou tentando manter o clima.",
+            "Você deve explorar a floresta ao norte.",
+            "Só tome cuidado com os Wordlings.",
+            "Dica: use ACT > QUIZ para acalmá-los!"
+        ],
+        (100, 180, 255)
+    ))
+
+    world.npcs.append(NPC(
+        500, 470, "VEN",
+        ["Eu vendo coisas.", "É literalmente meu trabalho.", "Quer comprar alguma coisa?"],
+        (255, 220, 90),
+        shop=True
+    ))
+
+    world.objects.append(WorldObject(
+        420, 180, "sign",
+        ["LUMEN TOWN", "A cidade onde as palavras vivem."]
+    ))
+
+    # Saída norte da cidade -> floresta
+    world.exits.append(Exit(11 * TILE, TILE, 2 * TILE, TILE, "forest", 12 * TILE, 12 * TILE))
+    return world
+
+
+def create_forest():
+    world = MapData("forest", "WHISPER FOREST", (25, 55, 35))
+    world.generate_empty()
+
+    for x in range(2, 22):
+        if x not in (7, 8, 15, 16):
+            world.tiles[3][x] = "#"
+    for x in range(2, 22):
+        if x not in (4, 5, 18, 19):
+            world.tiles[9][x] = "#"
+    # corredor central
+    world.tiles[3][12] = "."
+    world.tiles[9][12] = "."
+
+    world.npcs.append(NPC(
+        250, 220, "LEAF",
+        ["Psst...", "Você ouviu isso?", "As árvores estão falando.",
+         "Eu acho que elas querem comer alguém."],
+        (90, 220, 120)
+    ))
+
+    world.npcs.append(NPC(
+        700, 470, "RIN",
+        ["O castelo fica a leste, além da floresta.", "Mas ninguém voltou de lá."],
+        (200, 150, 255)
+    ))
+
+    world.objects.append(WorldObject(
+        600, 200, "chest",
+        ["Você encontrou um COOKIE!"],
+        item="Cookie", flag_name="chest_forest"
+    ))
+
+    # Sul -> cidade
+    world.exits.append(Exit(11 * TILE, 14 * TILE, 2 * TILE, TILE, "town", 12 * TILE, 4 * TILE))
+    # Leste -> castelo
+    world.exits.append(Exit(22 * TILE, 5 * TILE, TILE, 3 * TILE, "castle", 3 * TILE, 6 * TILE + 20))
+    return world
+
+
+def create_castle():
+    world = MapData("castle", "THE WORD CASTLE", (55, 35, 75))
+    world.generate_empty()
+
+    for y in range(4, 10):
+        for x in range(4, 20):
+            if x == 4 or x == 19 or y == 4 or y == 9:
+                world.tiles[y][x] = "#"
+    # entrada do salão
+    world.tiles[6][4] = "."
+    world.tiles[7][4] = "."
+
+    world.npcs.append(NPC(
+        600, 270, "GUARD",
+        ["Ninguém passa.", "A menos que consiga me derrotar.", "Prepare-se."],
+        (220, 80, 100),
+        battle="GUARD",
+        hide_flag="guard_defeated"
+    ))
+
+    world.objects.append(WorldObject(
+        720, 270, "door",
+        []  # diálogo dinâmico em main()
+    ))
+
+    # Oeste -> floresta
+    world.exits.append(Exit(TILE, 5 * TILE, TILE, 3 * TILE, "forest", 21 * TILE, 6 * TILE + 20))
+    return world
+
+
+MAPS = {
+    "town": create_town(),
+    "forest": create_forest(),
+    "castle": create_castle()
+}
+
+
+# ============================================================
+# PLAYER
+# ============================================================
+
+def collision_map(rect, world):
+    left = int(rect.left // TILE)
+    right = int((rect.right - 1) // TILE)
+    top = int(rect.top // TILE)
+    bottom = int((rect.bottom - 1) // TILE)
+    for y in range(top, bottom + 1):
+        for x in range(left, right + 1):
+            if world.is_blocked(x, y):
+                return True
+    return False
+
+
+class Player:
+    def __init__(self):
+        self.x = SAVE["x"]
+        self.y = SAVE["y"]
+        self.width = 24
+        self.height = 34
+        self.direction = "down"
+        self.moving = False
+        self.animation = 0
+
+    def rect(self):
+        return pygame.Rect(
+            int(self.x - self.width / 2), int(self.y - self.height / 2),
+            self.width, self.height
+        )
+
+    def _rect_at(self, x, y):
+        return pygame.Rect(
+            int(x - self.width / 2), int(y - self.height / 2),
+            self.width, self.height
+        )
+
+    def move(self, dx, dy, world):
+        if dx == 0 and dy == 0:
+            self.moving = False
+            return 0
+
+        self.moving = True
+        if abs(dx) > abs(dy):
+            self.direction = "right" if dx > 0 else "left"
+        else:
+            self.direction = "down" if dy > 0 else "up"
+        self.animation += 0.2
+
+        solids = world.solids()
+        old = (self.x, self.y)
+
+        new_x = self.x + dx
+        r = self._rect_at(new_x, self.y)
+        if not collision_map(r, world) and not any(r.colliderect(s) for s in solids):
+            self.x = new_x
+
+        new_y = self.y + dy
+        r = self._rect_at(self.x, new_y)
+        if not collision_map(r, world) and not any(r.colliderect(s) for s in solids):
+            self.y = new_y
+
+        return math.hypot(self.x - old[0], self.y - old[1])
+
+    def draw(self, ox, oy):
+        x = int(self.x - ox)
+        y = int(self.y - oy)
+        bob = int(math.sin(self.animation * 8) * 2) if self.moving else 0
+
+        pygame.draw.ellipse(SCREEN, (10, 10, 15), (x - 18, y + 12, 36, 10))
+        pygame.draw.rect(SCREEN, (70, 100, 210), (x - 13, y - 7 + bob, 26, 26), border_radius=6)
+        pygame.draw.circle(SCREEN, (240, 200, 165), (x, y - 15 + bob), 12)
+        pygame.draw.arc(SCREEN, (40, 35, 55), (x - 12, y - 27 + bob, 24, 18), math.pi, math.pi * 2, 5)
+        pygame.draw.circle(SCREEN, BLACK, (x - 4, y - 16 + bob), 2)
+        pygame.draw.circle(SCREEN, BLACK, (x + 4, y - 16 + bob), 2)
+
+
+# ============================================================
+# DESENHAR MAPA
+# ============================================================
+
+def draw_world(world, ox, oy):
+    SCREEN.fill(world.color)
+    shade = (max(0, world.color[0] - 8), max(0, world.color[1] - 8), max(0, world.color[2] - 8))
+
+    for y in range(MAP_HEIGHT):
+        for x in range(MAP_WIDTH):
+            sx = x * TILE - ox
+            sy = y * TILE - oy
+            if sx < -TILE or sx > WIDTH or sy < -TILE or sy > HEIGHT:
+                continue
+            if world.tiles[y][x] == "#":
+                pygame.draw.rect(SCREEN, DARK2, (sx, sy, TILE, TILE))
+                pygame.draw.rect(SCREEN, (35, 40, 55), (sx + 3, sy + 3, TILE - 6, TILE - 6), border_radius=5)
+            elif (x + y) % 5 == 0:
+                pygame.draw.circle(SCREEN, shade, (int(sx + 20), int(sy + 20)), 2)
+
+    for obj in world.objects:
+        obj.draw(ox, oy)
+    for npc in world.visible_npcs():
+        npc.draw(ox, oy)
+
+
+def draw_hud(world):
+    rounded_rect((8, 8, 14), (10, 10, 250, 70), 8, 2, GRAY)
+    draw_text(f"{SAVE['player_name']}  LV {SAVE['level']}", FONT_SMALL, WHITE, 22, 15)
+    draw_text(f"HP {SAVE['hp']}/{SAVE['max_hp']}", FONT_SMALL, LIGHT_GREEN, 22, 38)
+    draw_text(f"G {SAVE['gold']}", FONT_SMALL, YELLOW, 150, 38)
+    draw_text(world.title, FONT_SMALL, CYAN, 22, 56)
+
+
+# ============================================================
+# DIÁLOGO
+# ============================================================
+
+class Dialogue:
+    def __init__(self, speaker, lines, color=WHITE):
+        self.speaker = speaker
+        self.lines = lines if lines else ["..."]
+        self.color = color
+        self.index = 0
+        self.visible = ""
+        self.char_index = 0
+        self.timer = 0
+        self.finished = False
+
+    def update(self):
+        if self.index >= len(self.lines):
+            self.finished = True
+            return
+        current = self.lines[self.index]
+        if self.char_index < len(current):
+            self.timer += 1
+            if self.timer >= 2:
+                self.timer = 0
+                self.char_index += 1
+                self.visible = current[:self.char_index]
+
+    def next(self):
+        """Retorna True quando o diálogo acabou."""
+        if self.index >= len(self.lines):
+            self.finished = True
+            return True
+
+        current = self.lines[self.index]
+        if self.char_index < len(current):
+            self.char_index = len(current)
+            self.visible = current
+            return False
+
+        self.index += 1
+        self.char_index = 0
+        self.visible = ""
+        if self.index >= len(self.lines):
+            self.finished = True
+            return True
+        return False
+
+    def draw(self):
+        box = pygame.Rect(55, HEIGHT - 180, WIDTH - 110, 135)
+        rounded_rect((8, 8, 14), box, 10, 3, WHITE)
+        draw_text(self.speaker, FONT_BOLD, self.color, box.x + 20, box.y + 15)
+        draw_text(self.visible, FONT, WHITE, box.x + 20, box.y + 58)
+        if self.index < len(self.lines) and self.char_index >= len(self.lines[self.index]):
+            draw_text("▼", FONT_SMALL, WHITE, box.right - 35, box.bottom - 35)
+
+
+# ============================================================
+# ITENS
+# ============================================================
+
+ITEMS_DATA = {
+    "Cookie": {"type": "heal", "value": 20, "price": 10, "desc": "Restaura 20 HP."},
+    "Potion": {"type": "heal", "value": 45, "price": 25, "desc": "Restaura 45 HP."},
+    "Elixir": {"type": "heal", "value": 100, "price": 60, "desc": "Restaura 100 HP."}
+}
+
+
+def use_item(item_name):
+    if item_name not in SAVE["items"]:
+        return False, "Você não possui este item!"
+    data = ITEMS_DATA.get(item_name)
+    if not data:
+        return False, "Item desconhecido."
+    if data["type"] == "heal":
+        if SAVE["hp"] >= SAVE["max_hp"]:
+            return False, "Sua vida já está cheia!"
+        before = SAVE["hp"]
+        SAVE["hp"] = min(SAVE["max_hp"], SAVE["hp"] + data["value"])
+        SAVE["items"].remove(item_name)
+        return True, f"Usou {item_name}! Recuperou {SAVE['hp'] - before} HP."
+    return False, "Não foi possível usar este item."
+
+
+# ============================================================
+# INIMIGOS
+# ============================================================
+
+class Enemy:
+    def __init__(self, name, max_hp, attack, defense, xp, gold, color, description):
+        self.name = name
+        self.max_hp = max_hp
+        self.hp = max_hp
+        self.attack = attack
+        self.defense = defense
+        self.xp = xp
+        self.gold = gold
+        self.color = color
+        self.description = description
+        self.mercy = 0
+
+    def damage(self, amount):
+        real = max(1, amount - self.defense)
+        self.hp = max(0, self.hp - real)
+        return real
+
+
+def make_enemy(name):
+    if name == "WORDLING":
+        return Enemy("WORDLING", 42, 6, 1, 18, 12, (120, 180, 255),
+                     "Uma palavra perdida que ganhou forma.")
+    if name == "GRAMMAR GOLEM":
+        return Enemy("GRAMMAR GOLEM", 85, 10, 3, 40, 25, (180, 130, 240),
+                     "Feito de regras rígidas e exceções sem fim.")
+    if name == "GUARD":
+        return Enemy("GUARD", 120, 14, 4, 100, 60, (220, 80, 100),
+                     "Protetor do castelo das palavras.")
+    return Enemy("GLITCH", 30, 5, 0, 10, 5, (200, 200, 200),
+                 "Erros no tecido da linguagem.")
+
+
+# (pergunta, [opções], índice da correta)
+QUIZ_BANK = [
+    ("Qual palavra significa 'gato'?", ["Dog", "Cat", "Bird"], 1),
+    ("Complete: She ___ a student.", ["am", "are", "is"], 2),
+    ("Qual é o passado de 'go'?", ["Goed", "Went", "Gone"], 1),
+    ("O que significa 'house'?", ["Casa", "Cavalo", "Carro"], 0),
+    ("Complete: I ___ breakfast every day.", ["eats", "eat", "eating"], 1),
+    ("Qual é o plural de 'child'?", ["Childs", "Childes", "Children"], 2),
+    ("O que significa 'happy'?", ["Triste", "Feliz", "Bravo"], 1),
+    ("Complete: They ___ playing now.", ["is", "am", "are"], 2),
+    ("Qual é o oposto de 'hot'?", ["Cold", "Warm", "Big"], 0),
+    ("O que significa 'always'?", ["Nunca", "Sempre", "Às vezes"], 1),
+    ("Complete: He doesn't ___ coffee.", ["likes", "like", "liking"], 1),
+    ("Qual é o passado de 'eat'?", ["Eated", "Ate", "Eaten"], 1),
+    ("O que significa 'book'?", ["Livro", "Banco", "Caneta"], 0),
+    ("Complete: There ___ two cats here.", ["is", "are", "be"], 1),
+]
+
+
+# ============================================================
+# BATALHA
+# ============================================================
+
+class Bullet:
+    def __init__(self, x, y, vx, vy, radius=6):
+        self.x = x
+        self.y = y
+        self.vx = vx
+        self.vy = vy
+        self.radius = radius
+
+    def update(self):
+        self.x += self.vx
+        self.y += self.vy
+
+    def draw(self):
+        pygame.draw.circle(SCREEN, RED, (int(self.x), int(self.y)), self.radius)
+        pygame.draw.circle(SCREEN, LIGHT_RED, (int(self.x), int(self.y)), max(1, self.radius - 2))
+
+
+class Battle:
+    def __init__(self, enemy_name):
+        self.enemy = make_enemy(enemy_name)
+        self.boss = enemy_name == "GUARD"
+        self.ui_box = pygame.Rect(60, 250, WIDTH - 120, 190)
+        self.dodge_box = pygame.Rect(WIDTH // 2 - 160, 250, 320, 190)
+
+        self.state = "TEXT"
+        self.after = "MENU"
+        self.message = f"{self.enemy.name} apareceu!"
+        self.note = ""
+
+        self.main_options = ["FIGHT", "ACT", "ITEM", "MERCY"]
+        self.act_options = ["CHECK", "TALK", "QUIZ"]
+        self.mercy_options = ["SPARE", "FLEE"]
+        self.menu_index = 0
+        self.sub_index = 0
+
+        self.heart_x = self.dodge_box.centerx
+        self.heart_y = self.dodge_box.centery
+        self.bullets = []
+        self.dodge_timer = 0
+        self.invincible = 0
+        self.turn = 0
+
+        self.bar_x = 0
+        self.bar_dir = 1
+        self.bar_left = self.ui_box.left + 20
+        self.bar_right = self.ui_box.right - 20
+
+        self.quiz = None
+        self.result = None  # win / spared / fled / lose
+
+    # ---------------- fluxo ----------------
+
+    def say(self, message, after):
+        self.message = message
+        self.after = after
+        self.state = "TEXT"
+
+    def start_enemy_turn(self):
+        self.state = "DODGE"
+        self.turn += 1
+        self.dodge_timer = 150 + min(90, self.turn * 10)
+        self.bullets.clear()
+        self.heart_x = self.dodge_box.centerx
+        self.heart_y = self.dodge_box.centery
+        self.invincible = 30
+
+    def finish_text(self):
+        if self.after == "ENEMY":
+            self.start_enemy_turn()
+        elif self.after == "MENU":
+            self.state = "MENU"
+            self.note = ""
+        elif self.after == "WIN":
+            self.result = "win"
+        elif self.after == "SPARED":
+            self.result = "spared"
+        elif self.after == "FLED":
+            self.result = "fled"
+        elif self.after == "LOSE":
+            self.result = "lose"
+
+    # ---------------- entrada ----------------
+
+    def on_key(self, key):
+        if self.state == "TEXT":
+            if is_confirm(key):
+                self.finish_text()
+
+        elif self.state == "MENU":
+            if is_left(key):
+                self.menu_index = (self.menu_index - 1) % 4
+            elif is_right(key):
+                self.menu_index = (self.menu_index + 1) % 4
+            elif is_confirm(key):
+                self.note = ""
+                self.sub_index = 0
+                if self.menu_index == 0:
+                    self.state = "FIGHT_BAR"
+                    self.bar_x = self.bar_left
+                    self.bar_dir = 1
+                elif self.menu_index == 1:
+                    self.state = "ACT_MENU"
+                elif self.menu_index == 2:
+                    if SAVE["items"]:
+                        self.state = "ITEM_MENU"
+                    else:
+                        self.note = "Você não tem itens!"
+                else:
+                    self.state = "MERCY_MENU"
+
+        elif self.state == "FIGHT_BAR":
+            if is_back(key):
+                self.state = "MENU"
+            elif is_confirm(key):
+                self.do_attack()
+
+        elif self.state == "ACT_MENU":
+            if is_up(key):
+                self.sub_index = (self.sub_index - 1) % len(self.act_options)
+            elif is_down(key):
+                self.sub_index = (self.sub_index + 1) % len(self.act_options)
+            elif is_back(key):
+                self.state = "MENU"
+            elif is_confirm(key):
+                self.do_act(self.act_options[self.sub_index])
+
+        elif self.state == "QUIZ":
+            options = self.quiz[1]
+            if is_up(key):
+                self.sub_index = (self.sub_index - 1) % len(options)
+            elif is_down(key):
+                self.sub_index = (self.sub_index + 1) % len(options)
+            elif is_confirm(key):
+                if self.sub_index == self.quiz[2]:
+                    self.enemy.mercy = min(100, self.enemy.mercy + 40)
+                    sound_beep(900, 0.1)
+                    self.say(f"Correto! {self.enemy.name} parece mais calmo. (MERCY {self.enemy.mercy}%)", "ENEMY")
+                else:
+                    sound_beep(250, 0.12)
+                    self.say(f"Errado! A resposta era \"{options[self.quiz[2]]}\".", "ENEMY")
+
+        elif self.state == "ITEM_MENU":
+            items = SAVE["items"]
+            if not items:
+                self.state = "MENU"
+                return
+            if is_up(key):
+                self.sub_index = (self.sub_index - 1) % len(items)
+            elif is_down(key):
+                self.sub_index = (self.sub_index + 1) % len(items)
+            elif is_back(key):
+                self.state = "MENU"
+            elif is_confirm(key):
+                ok, msg = use_item(items[self.sub_index])
+                if ok:
+                    sound_beep(700, 0.1)
+                    self.say(msg, "ENEMY")
+                else:
+                    self.note = msg
+
+        elif self.state == "MERCY_MENU":
+            if is_up(key):
+                self.sub_index = (self.sub_index - 1) % len(self.mercy_options)
+            elif is_down(key):
+                self.sub_index = (self.sub_index + 1) % len(self.mercy_options)
+            elif is_back(key):
+                self.state = "MENU"
+            elif is_confirm(key):
+                self.do_mercy(self.mercy_options[self.sub_index])
+
+    # ---------------- ações ----------------
+
+    def do_attack(self):
+        center = (self.bar_left + self.bar_right) / 2
+        half = (self.bar_right - self.bar_left) / 2
+        accuracy = 1 - abs(self.bar_x - center) / half
+        if accuracy < 0.1:
+            sound_beep(250, 0.1)
+            self.say("Você errou o ataque!", "ENEMY")
+            return
+
+        base = int(SAVE["attack"] * 2 + accuracy * SAVE["attack"] * 3) + random.randint(0, 2)
+        dealt = self.enemy.damage(base)
+        sound_beep(500, 0.1)
+        if self.enemy.hp <= 0:
+            self.say(f"Você causou {dealt} de dano! {self.enemy.name} foi derrotado!", "WIN")
+        else:
+            self.say(f"Você causou {dealt} de dano!", "ENEMY")
+
+    def do_act(self, option):
+        if option == "CHECK":
+            self.say(
+                f"{self.enemy.name} - ATK {self.enemy.attack} DEF {self.enemy.defense}. "
+                f"{self.enemy.description}", "ENEMY")
+        elif option == "TALK":
+            self.enemy.mercy = min(100, self.enemy.mercy + 10)
+            self.say(f"Você conversa com {self.enemy.name}. (MERCY {self.enemy.mercy}%)", "ENEMY")
+        elif option == "QUIZ":
+            self.quiz = random.choice(QUIZ_BANK)
+            self.sub_index = 0
+            self.state = "QUIZ"
+
+    def do_mercy(self, option):
+        if option == "SPARE":
+            if self.enemy.mercy >= 100:
+                self.say(f"Você poupou {self.enemy.name}.", "SPARED")
+            else:
+                self.say(f"{self.enemy.name} ainda não quer parar. (MERCY {self.enemy.mercy}%)", "ENEMY")
+        else:
+            if self.boss:
+                self.say("Não dá para fugir desta batalha!", "ENEMY")
+            elif random.random() < 0.6:
+                self.say("Você fugiu!", "FLED")
+            else:
+                self.say("Não conseguiu fugir!", "ENEMY")
+
+    # ---------------- atualização ----------------
+
+    def update(self, keys):
+        if self.state == "FIGHT_BAR":
+            self.bar_x += self.bar_dir * 9
+            if self.bar_x >= self.bar_right:
+                self.bar_x = self.bar_right
+                self.bar_dir = -1
+            elif self.bar_x <= self.bar_left:
+                self.bar_x = self.bar_left
+                self.bar_dir = 1
+        elif self.state == "DODGE":
+            self.update_dodge(keys)
+
+    def update_dodge(self, keys):
+        box = self.dodge_box
+        speed = 4
+        if key_pressed(keys, pygame.K_LEFT, pygame.K_a):
+            self.heart_x -= speed
+        if key_pressed(keys, pygame.K_RIGHT, pygame.K_d):
+            self.heart_x += speed
+        if key_pressed(keys, pygame.K_UP, pygame.K_w):
+            self.heart_y -= speed
+        if key_pressed(keys, pygame.K_DOWN, pygame.K_s):
+            self.heart_y += speed
+        self.heart_x = clamp(self.heart_x, box.left + 10, box.right - 10)
+        self.heart_y = clamp(self.heart_y, box.top + 10, box.bottom - 10)
+
+        # Spawn de projéteis mirando perto do coração
+        if random.random() < 0.08 + self.enemy.attack * 0.004:
+            side = random.choice(["top", "bottom", "left", "right"])
+            if side == "top":
+                bx, by = random.randint(box.left, box.right), box.top
+            elif side == "bottom":
+                bx, by = random.randint(box.left, box.right), box.bottom
+            elif side == "left":
+                bx, by = box.left, random.randint(box.top, box.bottom)
+            else:
+                bx, by = box.right, random.randint(box.top, box.bottom)
+
+            tx = self.heart_x + random.randint(-40, 40)
+            ty = self.heart_y + random.randint(-40, 40)
+            angle = math.atan2(ty - by, tx - bx)
+            spd = 2.2 + self.turn * 0.1 + (0.6 if self.boss else 0)
+            self.bullets.append(Bullet(bx, by, math.cos(angle) * spd, math.sin(angle) * spd))
+
+        if self.invincible > 0:
+            self.invincible -= 1
+
+        heart_rect = pygame.Rect(int(self.heart_x) - 6, int(self.heart_y) - 6, 12, 12)
+        area = box.inflate(60, 60)
+        for b in self.bullets[:]:
+            b.update()
+            b_rect = pygame.Rect(int(b.x - b.radius), int(b.y - b.radius), b.radius * 2, b.radius * 2)
+            if not area.collidepoint(b.x, b.y):
+                self.bullets.remove(b)
+                continue
+            if self.invincible == 0 and heart_rect.colliderect(b_rect):
+                damage = max(1, (self.enemy.attack - SAVE["defense"]) // 2 + 1)
+                SAVE["hp"] = max(0, SAVE["hp"] - damage)
+                self.invincible = 40
+                sound_beep(200, 0.1)
+                self.bullets.remove(b)
+
+        if SAVE["hp"] <= 0:
+            self.say("Você caiu...", "LOSE")
+            return
+
+        self.dodge_timer -= 1
+        if self.dodge_timer <= 0:
+            self.bullets.clear()
+            self.state = "MENU"
+            self.note = ""
+
+    # ---------------- desenho ----------------
+
+    def draw(self):
+        SCREEN.fill(DARK)
+        e = self.enemy
+
+        # inimigo
+        pygame.draw.circle(SCREEN, e.color, (WIDTH // 2, 110), 45)
+        pygame.draw.circle(SCREEN, BLACK, (WIDTH // 2 - 15, 100), 6)
+        pygame.draw.circle(SCREEN, BLACK, (WIDTH // 2 + 15, 100), 6)
+        pygame.draw.arc(SCREEN, BLACK, (WIDTH // 2 - 18, 108, 36, 24), math.pi, math.pi * 2, 3)
+        draw_center(e.name, FONT_BOLD, WHITE, 175)
+
+        w = 200
+        ratio = e.hp / e.max_hp
+        pygame.draw.rect(SCREEN, RED, (WIDTH // 2 - w // 2, 200, w, 10))
+        pygame.draw.rect(SCREEN, GREEN, (WIDTH // 2 - w // 2, 200, int(w * ratio), 10))
+        pygame.draw.rect(SCREEN, GRAY, (WIDTH // 2 - w // 2, 214, w, 6))
+        pygame.draw.rect(SCREEN, YELLOW, (WIDTH // 2 - w // 2, 214, int(w * e.mercy / 100), 6))
+        draw_text("MERCY", FONT_SMALL, YELLOW, WIDTH // 2 + w // 2 + 10, 208)
+
+        box = self.dodge_box if self.state == "DODGE" else self.ui_box
+        rounded_rect(BLACK, box, 8, 3, WHITE)
+        inner_x = box.left + 20
+
+        if self.state == "TEXT":
+            for i, line in enumerate(wrap_text(self.message, FONT, box.width - 60)[:5]):
+                draw_text(line, FONT, WHITE, inner_x, box.top + 15 + i * 32)
+            draw_text("▼", FONT_SMALL, WHITE, box.right - 35, box.bottom - 30)
+
+        elif self.state == "MENU":
+            draw_text("Escolha uma ação.", FONT, WHITE, inner_x, box.top + 15)
+            if self.note:
+                draw_text(self.note, FONT, ORANGE, inner_x, box.top + 55)
+
+        elif self.state == "FIGHT_BAR":
+            draw_text("Pare no centro! (Z)", FONT, WHITE, inner_x, box.top + 15)
+            by = box.centery + 10
+            span = self.bar_right - self.bar_left
+            pygame.draw.rect(SCREEN, RED, (self.bar_left, by - 15, span, 30))
+            pygame.draw.rect(SCREEN, YELLOW, (self.bar_left + span * 0.25, by - 15, span * 0.5, 30))
+            pygame.draw.rect(SCREEN, GREEN, (self.bar_left + span * 0.42, by - 15, span * 0.16, 30))
+            pygame.draw.rect(SCREEN, WHITE, (int(self.bar_x) - 3, by - 24, 6, 48))
+
+        elif self.state == "ACT_MENU":
+            for i, opt in enumerate(self.act_options):
+                color = YELLOW if i == self.sub_index else WHITE
+                draw_text(("♥ " if i == self.sub_index else "  ") + opt, FONT, color, inner_x, box.top + 15 + i * 40)
+
+        elif self.state == "QUIZ":
+            for i, line in enumerate(wrap_text(self.quiz[0], FONT, box.width - 60)[:2]):
+                draw_text(line, FONT, CYAN, inner_x, box.top + 12 + i * 30)
+            for i, opt in enumerate(self.quiz[1]):
+                color = YELLOW if i == self.sub_index else WHITE
+                draw_text(("♥ " if i == self.sub_index else "  ") + opt, FONT, color,
+                          inner_x, box.top + 80 + i * 32)
+
+        elif self.state == "ITEM_MENU":
+            items = SAVE["items"]
+            start = clamp(self.sub_index - 3, 0, max(0, len(items) - 4))
+            for row, idx in enumerate(range(start, min(len(items), start + 4))):
+                color = YELLOW if idx == self.sub_index else WHITE
+                desc = ITEMS_DATA.get(items[idx], {}).get("desc", "")
+                draw_text(("♥ " if idx == self.sub_index else "  ") + items[idx], FONT, color,
+                          inner_x, box.top + 12 + row * 34)
+                if idx == self.sub_index:
+                    draw_text(desc, FONT_SMALL, LIGHT_GRAY, inner_x + 300, box.top + 16 + row * 34)
+            if self.note:
+                draw_text(self.note, FONT_SMALL, ORANGE, inner_x, box.bottom - 30)
+
+        elif self.state == "MERCY_MENU":
+            for i, opt in enumerate(self.mercy_options):
+                color = YELLOW if i == self.sub_index else WHITE
+                draw_text(("♥ " if i == self.sub_index else "  ") + opt, FONT, color, inner_x, box.top + 15 + i * 40)
+            draw_text(f"MERCY: {e.mercy}%  (SPARE exige 100%)", FONT_SMALL, LIGHT_GRAY, inner_x, box.bottom - 35)
+
+        elif self.state == "DODGE":
+            if self.invincible % 6 < 3:
+                pygame.draw.circle(SCREEN, RED, (int(self.heart_x), int(self.heart_y)), 7)
+            for b in self.bullets:
+                b.draw()
+
+        # botões principais
+        if self.state not in ("DODGE",):
+            for i, opt in enumerate(self.main_options):
+                bx = 100 + i * 200
+                by = 470
+                active = (i == self.menu_index and self.state == "MENU")
+                color = YELLOW if active else WHITE
+                rounded_rect(DARK2, (bx, by, 160, 50), 6, 2, color)
+                draw_text(opt, FONT_BOLD, color, bx + 80, by + 25, center=True)
+
+        # status
+        draw_text(f"HP: {SAVE['hp']}/{SAVE['max_hp']}", FONT_BOLD, WHITE, 100, 560)
+        draw_text(f"LV {SAVE['level']}", FONT_BOLD, WHITE, 340, 560)
+        draw_text(f"GOLD: {SAVE['gold']}", FONT_BOLD, YELLOW, 520, 560)
+        hp_w = 160
+        pygame.draw.rect(SCREEN, RED, (100, 596, hp_w, 10))
+        pygame.draw.rect(SCREEN, GREEN, (100, 596, int(hp_w * SAVE["hp"] / SAVE["max_hp"]), 10))
+
+    # ---------------- loop ----------------
+
+    def run(self):
+        while self.result is None:
+            CLOCK.tick(FPS)
+            for event in pygame.event.get():
+                if event.type == pygame.QUIT:
+                    quit_game()
+                if event.type == pygame.KEYDOWN:
+                    self.on_key(event.key)
+            self.update(pygame.key.get_pressed())
+            self.draw()
+            pygame.display.flip()
+        return self.result
+
+
+# ============================================================
+# LOJA
+# ============================================================
+
+def run_shop():
+    selected = 0
+    items = ["Cookie", "Potion", "Elixir"]
+    msg = "Bem-vindo à loja! Escolha algo."
+
+    while True:
+        CLOCK.tick(FPS)
+        SCREEN.fill(DARK)
+        draw_center("SHOP", FONT_BIG, YELLOW, 50)
+        draw_text(f"Seu Ouro: {SAVE['gold']}", FONT_BOLD, YELLOW, 50, 100)
+
+        for i, item in enumerate(items):
+            info = ITEMS_DATA[item]
+            color = GREEN if i == selected else WHITE
+            draw_text(f"{'♥ ' if i == selected else '  '}{item} - {info['price']} Gold ({info['desc']})",
+                      FONT, color, 80, 180 + i * 40)
+
+        draw_text("Z: Comprar | X/ESC: Sair", FONT_SMALL, LIGHT_GRAY, 80, 400)
+        draw_text(msg, FONT, CYAN, 80, 480)
+        pygame.display.flip()
+
+        for event in pygame.event.get():
+            if event.type == pygame.QUIT:
+                quit_game()
+            if event.type == pygame.KEYDOWN:
+                if is_up(event.key):
+                    selected = (selected - 1) % len(items)
+                elif is_down(event.key):
+                    selected = (selected + 1) % len(items)
+                elif is_confirm(event.key):
+                    item = items[selected]
+                    price = ITEMS_DATA[item]["price"]
+                    if SAVE["gold"] >= price:
+                        SAVE["gold"] -= price
+                        SAVE["items"].append(item)
+                        msg = f"Você comprou {item}!"
+                        sound_beep(800, 0.05)
+                    else:
+                        msg = "Ouro insuficiente!"
+                        sound_beep(300, 0.1)
+                elif is_back(event.key):
+                    return
+
+
+# ============================================================
+# INVENTÁRIO
+# ============================================================
+
+def run_inventory():
+    selected = 0
+    msg = "Seus itens:"
+
+    while True:
+        CLOCK.tick(FPS)
+        SCREEN.fill(DARK)
+        draw_center("INVENTÁRIO", FONT_BIG, WHITE, 50)
+        draw_text(f"HP {SAVE['hp']}/{SAVE['max_hp']}   ATK {SAVE['attack']}   DEF {SAVE['defense']}"
+                  f"   XP {SAVE['xp']}/{xp_required()}", FONT_SMALL, LIGHT_GREEN, 100, 100)
+
+        if not SAVE["items"]:
+            draw_center("Seu inventário está vazio.", FONT, GRAY, 250)
+        else:
+            for i, item in enumerate(SAVE["items"]):
+                color = YELLOW if i == selected else WHITE
+                draw_text(("♥ " if i == selected else "  ") + item, FONT, color, 100, 150 + i * 32)
+
+        draw_text(msg, FONT, CYAN, 100, 530)
+        draw_text("Z/ENTER: Usar | X/ESC: Voltar", FONT_SMALL, LIGHT_GRAY, 100, 580)
+        pygame.display.flip()
+
+        for event in pygame.event.get():
+            if event.type == pygame.QUIT:
+                quit_game()
+            if event.type == pygame.KEYDOWN:
+                if is_back(event.key) or event.key == pygame.K_c:
+                    return
+                if SAVE["items"]:
+                    if is_up(event.key):
+                        selected = (selected - 1) % len(SAVE["items"])
+                    elif is_down(event.key):
+                        selected = (selected + 1) % len(SAVE["items"])
+                    elif is_confirm(event.key):
+                        success, msg = use_item(SAVE["items"][selected])
+                        if success:
+                            sound_beep(700, 0.1)
+                            selected = clamp(selected, 0, max(0, len(SAVE["items"]) - 1))
+
+
+# ============================================================
+# LÓGICA DE JOGO
+# ============================================================
+
+def handle_battle_result(name, result):
+    """Aplica recompensas/penalidades e devolve (linhas_de_dialogo, respawn)."""
+    enemy = make_enemy(name)
+    lines = []
+    respawn = False
+
+    if result in ("win", "spared"):
+        xp = enemy.xp if result == "win" else enemy.xp // 2
+        gold = enemy.gold if result == "win" else enemy.gold // 2
+        SAVE["wins"] += 1
+        if result == "win":
+            SAVE["kills"] += 1
+        SAVE["gold"] += gold
+        lines.append("Você venceu a batalha!" if result == "win" else "Batalha encerrada em paz.")
+        lines.append(f"+{xp} XP   +{gold} ouro")
+        if add_xp(xp):
+            lines.append(f"LEVEL UP! Agora você é nível {SAVE['level']}!")
+        if name == "GUARD":
+            set_flag("guard_defeated")
+            lines.append("O caminho para a porta está livre.")
+    elif result == "fled":
+        lines.append("Você escapou em segurança.")
+    elif result == "lose":
+        SAVE["hp"] = SAVE["max_hp"]
+        lines.append("Você foi derrotado... Acordou na cidade, com HP restaurado.")
+        respawn = True
+
+    return lines, respawn
+
+
+def main():
+    global SAVE
+
+    player = Player()
+    map_name = SAVE.get("current_map", "town")
+    if map_name not in MAPS:
+        map_name = "town"
+    world = MAPS[map_name]
+
+    active_dialogue = None
+    steps = 0
+    next_encounter = random.randint(500, 900)
+
+    def change_map(name, x, y):
+        nonlocal map_name, world
+        map_name = name
+        world = MAPS[name]
+        player.x, player.y = x, y
+
+    def start_battle(enemy_name):
+        nonlocal active_dialogue, steps, next_encounter
+        result = Battle(enemy_name).run()
+        lines, respawn = handle_battle_result(enemy_name, result)
+        if respawn:
+            change_map("town", 400, 300)
+        steps = 0
+        next_encounter = random.randint(500, 900)
+        player.moving = False
+        pygame.event.clear()
+        if lines:
+            active_dialogue = Dialogue("SISTEMA", lines)
+
+    def interact():
+        nonlocal active_dialogue
+        p_rect = player.rect().inflate(18, 18)
+
+        for npc in world.visible_npcs():
+            if p_rect.colliderect(npc.rect()):
+                if npc.shop:
+                    run_shop()
+                elif npc.battle:
+                    active_dialogue = Dialogue(npc.name, npc.dialogue, npc.color)
+                    active_dialogue.on_finish = lambda n=npc.battle: start_battle(n)
+                else:
+                    active_dialogue = Dialogue(npc.name, npc.dialogue, npc.color)
+                return
+
+        for obj in world.objects:
+            if p_rect.colliderect(obj.rect()):
+                if obj.type == "chest":
+                    if obj.opened:
+                        active_dialogue = Dialogue("BAÚ", ["O baú está vazio."])
+                    else:
+                        set_flag(obj.flag_name)
+                        if obj.item:
+                            SAVE["items"].append(obj.item)
+                        sound_beep(900, 0.1)
+                        active_dialogue = Dialogue("BAÚ", obj.dialogue)
+                elif obj.type == "door":
+                    if flag("guard_defeated"):
+                        set_flag("ending")
+                        active_dialogue = Dialogue("???", [
+                            "A porta reconhece a sua voz.",
+                            "\"Hello.\"",
+                            "As palavras voltam a brilhar por toda Lumen Town.",
+                            "Você encontrou a ENGLISH SOUL!",
+                            "FIM DO CAPÍTULO 1. Obrigado por jogar!"
+                        ], YELLOW)
+                    else:
+                        active_dialogue = Dialogue("PORTA", [
+                            "Uma enorme porta.",
+                            "Há uma inscrição:",
+                            "\"ONLY THOSE WHO KNOW THE WORD MAY PASS.\"",
+                            "O guarda bloqueia o caminho."
+                        ])
+                else:
+                    active_dialogue = Dialogue("PLACA", obj.dialogue)
+                return
+
+    while True:
+        CLOCK.tick(FPS)
+        keys = pygame.key.get_pressed()
+
+        for event in pygame.event.get():
+            if event.type == pygame.QUIT:
+                quit_game()
+
+            if event.type != pygame.KEYDOWN:
+                continue
+
+            if active_dialogue:
+                if is_confirm(event.key):
+                    if active_dialogue.next():
+                        finished = active_dialogue
+                        active_dialogue = None
+                        callback = getattr(finished, "on_finish", None)
+                        if callback:
+                            callback()
+                continue
+
+            if event.key == pygame.K_c:
+                run_inventory()
+            elif event.key == pygame.K_F5:
+                SAVE["x"] = int(player.x)
+                SAVE["y"] = int(player.y)
+                SAVE["current_map"] = map_name
+                ok = save_game()
+                active_dialogue = Dialogue("SISTEMA", ["Jogo salvo com sucesso!" if ok else "Falha ao salvar."])
+            elif event.key == pygame.K_F9:
+                SAVE = load_save()
+                if SAVE.get("current_map") not in MAPS:
+                    SAVE["current_map"] = "town"
+                player.x, player.y = SAVE["x"], SAVE["y"]
+                map_name = SAVE["current_map"]
+                world = MAPS[map_name]
+                active_dialogue = Dialogue("SISTEMA", ["Jogo carregado!"])
+            elif is_confirm(event.key):
+                interact()
+
+        # Movimento
+        if not active_dialogue:
+            dx = dy = 0
+            if key_pressed(keys, pygame.K_LEFT, pygame.K_a):
+                dx -= PLAYER_SPEED
+            if key_pressed(keys, pygame.K_RIGHT, pygame.K_d):
+                dx += PLAYER_SPEED
+            if key_pressed(keys, pygame.K_UP, pygame.K_w):
+                dy -= PLAYER_SPEED
+            if key_pressed(keys, pygame.K_DOWN, pygame.K_s):
+                dy += PLAYER_SPEED
+            if dx and dy:
+                dx *= 0.707
+                dy *= 0.707
+
+            moved = player.move(dx, dy, world)
+
+            # Saídas
+            p_rect = player.rect()
+            for ex in world.exits:
+                if p_rect.colliderect(ex.rect):
+                    change_map(ex.target, ex.target_x, ex.target_y)
+                    steps = 0
+                    break
+
+            # Encontros aleatórios na floresta
+            if map_name == "forest":
+                steps += moved
+                if steps >= next_encounter:
+                    start_battle(random.choice(["WORDLING", "WORDLING", "GRAMMAR GOLEM"]))
+        else:
+            player.moving = False
+
+        # Câmera
+        camera_x = clamp(int(player.x - WIDTH // 2), 0, max(0, MAP_WIDTH * TILE - WIDTH))
+        camera_y = clamp(int(player.y - HEIGHT // 2), 0, max(0, MAP_HEIGHT * TILE - HEIGHT))
+
+        # Desenho
+        draw_world(world, camera_x, camera_y)
+        player.draw(camera_x, camera_y)
+        draw_hud(world)
+
+        if active_dialogue:
+            active_dialogue.update()
+            active_dialogue.draw()
+
+        pygame.display.flip()
+
+
+if __name__ == "__main__":
+    main()
