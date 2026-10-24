@@ -1,0 +1,447 @@
+<title>Checklist de Revisão de Código</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:wght@600;700&family=IBM+Plex+Sans:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap">
+<style>
+/* Layout: cabeçalho, barra de progresso fixa, faixa com as 5 etapas do Scrum e uma seção por etapa,
+   cada uma com título em formato de "hunk" de diff (@@ ... @@), como numa revisão de PR. */
+:root {
+  --bg: #F2F5F8;
+  --surface: #FFFFFF;
+  --ink: #13243A;
+  --muted: #566879;
+  --line: #D7DFE7;
+  --hunk: #E6EDF4;
+  --accent: #F2B600;
+  --ok: #177A47;
+  --ok-bg: #E3F4EA;
+  --on-ok: #FFFFFF;
+  --new: #1F5FA8;
+  --new-bg: #E2EDFA;
+  --danger: #B3321F;
+  --focus: #1F5FA8;
+  --font-display: "Bricolage Grotesque", "Segoe UI", system-ui, sans-serif;
+  --font-body: "IBM Plex Sans", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #0D1722; --surface: #142231; --ink: #E7EEF5; --muted: #93A6B8; --line: #25384A;
+    --hunk: #1A2B3C; --accent: #F2C230; --ok: #5ACB8E; --ok-bg: #15332A; --on-ok: #0D1722;
+    --new: #7DB4F0; --new-bg: #183150; --danger: #F08A78; --focus: #7DB4F0;
+    color-scheme: dark;
+  }
+}
+:root[data-theme="dark"] {
+  --bg: #0D1722; --surface: #142231; --ink: #E7EEF5; --muted: #93A6B8; --line: #25384A;
+  --hunk: #1A2B3C; --accent: #F2C230; --ok: #5ACB8E; --ok-bg: #15332A; --on-ok: #0D1722;
+  --new: #7DB4F0; --new-bg: #183150; --danger: #F08A78; --focus: #7DB4F0;
+  color-scheme: dark;
+}
+
+* { box-sizing: border-box; }
+html { scroll-behavior: smooth; }
+body {
+  background: var(--bg);
+  color: var(--ink);
+  font-family: var(--font-body);
+  font-size: 16px;
+  line-height: 1.5;
+  padding-left: max(16px, env(safe-area-inset-left, 0px));
+  padding-right: max(16px, env(safe-area-inset-right, 0px));
+  padding-block: 28px 56px;
+}
+body::before {
+  content: ""; position: fixed; inset: 0 0 auto; height: env(safe-area-inset-top, 0px);
+  z-index: 10; background: var(--bg);
+}
+.wrap { max-width: 920px; margin-inline: auto; display: flex; flex-direction: column; gap: 28px; }
+code {
+  font-family: var(--font-mono); font-size: .86em; background: var(--hunk);
+  padding: 1px 6px; border-radius: 4px; overflow-wrap: anywhere;
+}
+
+/* Cabeçalho */
+.kicker { font-family: var(--font-mono); font-size: 12px; letter-spacing: .14em; text-transform: uppercase; color: var(--muted); margin: 0 0 10px; }
+.kicker b { background: var(--accent); color: #13243A; padding: 2px 7px; border-radius: 4px; font-weight: 500; margin-right: 8px; letter-spacing: .08em; }
+h1 { font-family: var(--font-display); font-weight: 700; font-size: clamp(30px, 6vw, 46px); line-height: 1.05; letter-spacing: -.02em; margin: 0 0 12px; text-wrap: balance; }
+.lede { margin: 0; max-width: 62ch; color: var(--muted); font-size: 17px; }
+
+/* Identificação da revisão */
+.meta { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 12px; }
+.field { display: flex; flex-direction: column; gap: 5px; min-width: 0; }
+.field label { font-family: var(--font-mono); font-size: 11px; letter-spacing: .1em; text-transform: uppercase; color: var(--muted); }
+.field input {
+  font: inherit; font-size: 15px; color: var(--ink); background: var(--surface);
+  border: 1px solid var(--line); border-radius: 6px; padding: 9px 11px; width: 100%; min-width: 0;
+}
+.field input::placeholder { color: var(--muted); opacity: .75; }
+
+/* Barra de progresso fixa */
+.bar {
+  position: sticky; top: env(safe-area-inset-top, 0px); z-index: 5;
+  background: var(--bg); border-bottom: 1px solid var(--line);
+  padding-block: 12px; display: flex; flex-wrap: wrap; gap: 12px 20px; align-items: center;
+}
+.bar-main { flex: 1 1 320px; min-width: 0; display: flex; flex-direction: column; gap: 6px; }
+.prog-row { display: flex; align-items: center; gap: 12px; }
+.pct { font-family: var(--font-display); font-size: 26px; line-height: 1; min-width: 3.4ch; font-variant-numeric: tabular-nums; }
+.track { flex: 1; height: 10px; background: var(--line); border-radius: 99px; overflow: hidden; }
+.fill { height: 100%; width: 0; background: var(--accent); border-radius: 99px; transition: width .25s ease; }
+.bar.complete .fill { background: var(--ok); }
+.count-all { font-family: var(--font-mono); font-size: 13px; color: var(--muted); white-space: nowrap; font-variant-numeric: tabular-nums; }
+.status { margin: 0; font-size: 14px; color: var(--muted); }
+.bar.complete .status { color: var(--ok); font-weight: 600; }
+.actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.btn {
+  font-family: var(--font-mono); font-size: 12.5px; color: var(--ink); background: var(--surface);
+  border: 1px solid var(--line); border-radius: 6px; padding: 8px 12px; cursor: pointer; line-height: 1.2;
+}
+.btn:hover { border-color: var(--muted); }
+.btn.primary { background: var(--accent); color: #13243A; border-color: transparent; font-weight: 500; }
+.btn.danger { color: var(--danger); border-color: var(--danger); }
+.seg { display: inline-flex; border: 1px solid var(--line); border-radius: 6px; overflow: hidden; background: var(--surface); }
+.seg .btn { border: 0; border-radius: 0; background: transparent; }
+.seg .btn[aria-pressed="true"] { background: var(--ink); color: var(--bg); }
+.toast { font-family: var(--font-mono); font-size: 12px; color: var(--ok); min-height: 1em; }
+
+/* Etapas do Scrum */
+.stages { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; }
+.stage { display: flex; flex-direction: column; gap: 8px; padding: 12px 14px; background: var(--surface); border: 1px solid var(--line); border-radius: 8px; color: inherit; text-decoration: none; min-width: 0; }
+.stage:hover { border-color: var(--muted); }
+.stage-top { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; }
+.stage-name { font-family: var(--font-display); font-weight: 600; font-size: 16px; line-height: 1.2; }
+.stage-n { font-family: var(--font-mono); font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.mini { height: 4px; background: var(--line); border-radius: 99px; overflow: hidden; }
+.mini i { display: block; height: 100%; width: 0; background: var(--accent); transition: width .25s ease; }
+.stage.complete { border-color: var(--ok); }
+.stage.complete .mini i { background: var(--ok); }
+.stage.complete .stage-n { color: var(--ok); }
+
+/* Seções */
+.sections { display: flex; flex-direction: column; gap: 28px; }
+.sec { scroll-margin-top: 130px; }
+.hunk {
+  display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
+  background: var(--hunk); border: 1px solid var(--line); border-bottom: 0;
+  border-radius: 8px 8px 0 0; padding: 10px 16px;
+}
+.hunk-mark { font-family: var(--font-mono); font-size: 13px; color: var(--muted); }
+.hunk h2 { font-family: var(--font-display); font-weight: 700; font-size: 20px; line-height: 1.2; margin: 0; letter-spacing: -.01em; }
+.hunk .n { margin-left: auto; font-family: var(--font-mono); font-size: 13px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.sec.complete .hunk .n { color: var(--ok); font-weight: 500; }
+.goal { margin: 0; padding: 10px 16px; background: var(--surface); border: 1px solid var(--line); border-bottom: 0; color: var(--muted); font-size: 15px; }
+.list { list-style: none; margin: 0; padding: 0; background: var(--surface); border: 1px solid var(--line); border-radius: 0 0 8px 8px; overflow: hidden; }
+.item + .item { border-top: 1px solid var(--line); }
+.item label { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 14px; padding: 13px 16px; cursor: pointer; }
+.item:hover label { background: var(--hunk); }
+.item.done label { background: var(--ok-bg); }
+.cb {
+  appearance: none; -webkit-appearance: none; width: 22px; height: 22px; margin: 1px 0 0;
+  border: 2px solid var(--muted); border-radius: 5px; background: var(--surface);
+  display: grid; place-content: center; cursor: pointer; flex: none;
+}
+.cb::after {
+  content: ""; width: 6px; height: 11px; border: solid var(--on-ok); border-width: 0 2.5px 2.5px 0;
+  transform: rotate(45deg) scale(0); margin-top: -2px; transition: transform .12s ease;
+}
+.cb:checked { background: var(--ok); border-color: var(--ok); }
+.cb:checked::after { transform: rotate(45deg) scale(1); }
+.cb:focus-visible, .btn:focus-visible, .field input:focus-visible, .stage:focus-visible { outline: 3px solid var(--focus); outline-offset: 2px; }
+.t { font-weight: 500; overflow-wrap: anywhere; }
+.h { display: block; margin-top: 3px; font-size: 14px; color: var(--muted); overflow-wrap: anywhere; }
+.tags { display: inline-flex; gap: 6px; margin-left: 8px; vertical-align: 2px; flex-wrap: wrap; }
+.tag { font-family: var(--font-mono); font-size: 10.5px; letter-spacing: .08em; text-transform: uppercase; background: var(--hunk); color: var(--muted); padding: 2px 7px; border-radius: 4px; font-weight: 400; white-space: nowrap; }
+.item.done .tag { background: var(--surface); }
+.tag.new { background: var(--new-bg); color: var(--new); font-weight: 500; }
+.sec-empty { display: none; margin: 0; padding: 14px 16px; background: var(--surface); border: 1px solid var(--line); border-top: 0; border-radius: 0 0 8px 8px; color: var(--ok); font-size: 14px; }
+.only-pending .item.done { display: none; }
+.only-pending .sec.complete .list { display: none; }
+.only-pending .sec.complete .sec-empty { display: block; }
+
+.fallback { display: flex; flex-direction: column; gap: 6px; }
+.fallback textarea { font-family: var(--font-mono); font-size: 12.5px; color: var(--ink); background: var(--surface); border: 1px solid var(--line); border-radius: 6px; padding: 10px; width: 100%; min-height: 160px; resize: vertical; }
+
+footer { display: flex; flex-direction: column; gap: 10px; padding-top: 20px; border-top: 1px solid var(--line); font-size: 14px; color: var(--muted); }
+footer p { margin: 0; }
+footer .refs { display: flex; flex-wrap: wrap; gap: 6px 18px; }
+footer a { color: var(--new); }
+
+@media (prefers-reduced-motion: reduce) {
+  html { scroll-behavior: auto; }
+  .fill, .mini i, .cb::after { transition: none; }
+}
+@media (max-width: 480px) {
+  .item label { padding: 12px; gap: 12px; }
+  .tags { display: flex; margin: 6px 0 0; }
+  .btn { padding: 9px 12px; }
+}
+</style>
+
+<div class="wrap">
+  <header>
+    <p class="kicker"><b>Python</b>Scrum · Agile</p>
+    <h1>Checklist de revisão de código</h1>
+    <p class="lede">Percorra as cinco etapas da Sprint antes de aprovar um Pull Request. Suas marcações ficam salvas neste navegador.</p>
+  </header>
+
+  <div class="meta">
+    <div class="field"><label for="meta-sprint">Sprint</label><input id="meta-sprint" type="text" placeholder="Sprint 3" autocomplete="off"></div>
+    <div class="field"><label for="meta-story">História ou ticket</label><input id="meta-story" type="text" placeholder="PROJ-123 Redefinir senha" autocomplete="off"></div>
+    <div class="field"><label for="meta-reviewer">Revisor</label><input id="meta-reviewer" type="text" placeholder="Seu nome" autocomplete="off"></div>
+  </div>
+
+  <div class="bar" id="bar">
+    <div class="bar-main">
+      <div class="prog-row">
+        <strong class="pct" id="pct">0%</strong>
+        <div class="track" role="progressbar" aria-label="Progresso da revisão" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" id="track"><div class="fill" id="fill"></div></div>
+        <span class="count-all" id="count">0 de 0</span>
+      </div>
+      <p class="status" id="status" aria-live="polite"></p>
+    </div>
+    <div class="actions">
+      <div class="seg" role="group" aria-label="Filtro">
+        <button type="button" class="btn" id="f-all" aria-pressed="true">Todos</button>
+        <button type="button" class="btn" id="f-pending" aria-pressed="false">Pendentes</button>
+      </div>
+      <button type="button" class="btn primary" id="copy">Copiar em Markdown</button>
+      <button type="button" class="btn" id="reset">Limpar marcações</button>
+      <span class="toast" id="toast" aria-live="polite"></span>
+    </div>
+  </div>
+
+  <div class="fallback" id="fallback" hidden>
+    <label for="mdout" class="status">Seu navegador não permitiu copiar. Selecione o texto abaixo e copie.</label>
+    <textarea id="mdout" readonly></textarea>
+  </div>
+
+  <nav class="stages" id="stages" aria-label="Etapas da Sprint"></nav>
+
+  <main class="sections" id="sections"></main>
+
+  <footer>
+    <p>Itens com a etiqueta <span class="tag new">Novo</span> foram acrescentados ao checklist base.</p>
+    <div class="refs">
+      <a href="https://peps.python.org/pep-0008/" target="_blank" rel="noopener">PEP 8 · estilo</a>
+      <a href="https://peps.python.org/pep-0257/" target="_blank" rel="noopener">PEP 257 · docstrings</a>
+      <a href="https://peps.python.org/pep-0484/" target="_blank" rel="noopener">PEP 484 · type hints</a>
+      <a href="https://scrumguides.org/scrum-guide.html" target="_blank" rel="noopener">Guia do Scrum</a>
+    </div>
+  </footer>
+</div>
+
+<script>
+(function () {
+  var DATA = [
+    { id: 'ready', short: 'Ready', name: 'Definition of Ready', goal: 'A história está clara antes de a revisão começar?', items: [
+      { id: 'r1', tag: 'História', t: 'A história de usuário diz quem precisa de quê e por quê', h: 'Como cliente, quero redefinir minha senha para voltar a acessar minha conta.' },
+      { id: 'r2', tag: 'Critérios', t: 'Os critérios de aceitação são claros e testáveis', h: 'Escritos como Dado / Quando / Então, para virarem testes depois.' },
+      { id: 'r3', tag: 'Rastreio', t: 'O PR cita o ticket da história', h: 'Exemplo de título: `feat: redefinir senha (PROJ-123)`' },
+      { id: 'r4', tag: 'Escopo', t: 'O PR é pequeno e trata de uma coisa só', h: 'Quanto menor o PR, melhor a revisão. Se ficou grande, divida.' },
+      { id: 'r5', tag: 'Contexto', isNew: true, t: 'A descrição do PR explica o que mudou e por quê', h: 'Inclua como testar e, quando fizer sentido, prints ou logs.' }
+    ]},
+    { id: 'review', short: 'Code Review', name: 'Code Review (Pull Request)', goal: 'O código está legível, correto e seguro?', items: [
+      { id: 'c1', tag: 'Estilo', t: 'O código segue a PEP 8', h: '`ruff check .` e `black --check .` passam sem erros.' },
+      { id: 'c2', tag: 'Estilo', t: 'Os nomes são claros e seguem o padrão da linguagem', h: 'snake_case para funções e variáveis, PascalCase para classes: `calcular_total()`, `ContaBancaria`.' },
+      { id: 'c3', tag: 'Design', t: 'Cada função faz uma coisa só (SRP)', h: 'Se o nome precisa de “e” para descrever a função, ela provavelmente faz demais.' },
+      { id: 'c4', tag: 'Design', t: 'Não há código duplicado (DRY)', h: 'Trechos repetidos viram função ou classe reutilizável.' },
+      { id: 'c5', tag: 'Limpeza', t: 'Não sobraram código comentado, `print()` de debug ou TODO esquecido', h: 'Use `logging` no lugar de `print()`.' },
+      { id: 'c6', tag: 'Erros', t: 'As exceções são específicas, sem `except:` genérico', h: 'Prefira `except ValueError as exc:` e trate ou propague o erro.' },
+      { id: 'c7', tag: 'Tipagem', isNew: true, t: 'As funções públicas têm type hints (PEP 484)', h: '`mypy .` não aponta erros novos.' },
+      { id: 'c8', tag: 'Docs', isNew: true, t: 'Módulos, classes e funções públicas têm docstring (PEP 257)', h: 'Uma linha de resumo e, só se precisar, os detalhes depois.' },
+      { id: 'c9', tag: 'Python', isNew: true, t: 'Arquivos e conexões abrem com `with`', h: 'O context manager fecha o recurso mesmo quando dá erro.' },
+      { id: 'c10', tag: 'Python', isNew: true, t: 'Nenhum argumento padrão mutável', h: 'Troque `def f(itens=[])` por `itens=None` e crie a lista dentro da função.' },
+      { id: 'c11', tag: 'Segurança', isNew: true, t: 'Nenhuma senha, token ou chave de API no código', h: 'Use variáveis de ambiente ou um gerenciador de segredos.' },
+      { id: 'c12', tag: 'Segurança', isNew: true, t: 'Entradas externas são validadas', h: 'Formulários, arquivos e respostas de API nunca são confiáveis por padrão.' },
+      { id: 'c13', tag: 'Segurança', isNew: true, t: 'Sem `eval`, `exec` ou SQL montado com f-string', h: 'Use consultas parametrizadas.' },
+      { id: 'c14', tag: 'Desempenho', isNew: true, t: 'Sem consultas ou chamadas de rede dentro de loops', h: 'Para listas grandes, prefira geradores a carregar tudo na memória.' }
+    ]},
+    { id: 'done', short: 'Done', name: 'Definition of Done', goal: 'O item pode ser considerado concluído?', items: [
+      { id: 'd1', tag: 'Testes', t: 'Os testes unitários estão escritos e passando', h: '`pytest` verde na sua máquina e no CI.' },
+      { id: 'd2', tag: 'Testes', t: 'Os casos de borda e de erro estão cobertos', h: 'Lista vazia, `None`, limites e entradas inválidas.' },
+      { id: 'd3', tag: 'Testes', t: 'A cobertura atinge o mínimo combinado pelo time', h: '`pytest --cov` mostra o número para comparar.' },
+      { id: 'd4', tag: 'CI', t: 'O pipeline de CI está verde', h: 'Lint, testes e build passam.' },
+      { id: 'd5', tag: 'Docs', t: 'README, docstrings e CHANGELOG estão atualizados', h: 'Quem chegar amanhã entende a mudança sem precisar perguntar.' },
+      { id: 'd6', tag: 'Logs', isNew: true, t: 'Os logs são úteis e não expõem dados sensíveis', h: 'Nada de senha, token ou CPF nas mensagens.' },
+      { id: 'd7', tag: 'Dependências', isNew: true, t: 'Dependências novas estão justificadas e com versão fixada', h: '`requirements.txt` ou `pyproject.toml` atualizado.' },
+      { id: 'd8', tag: 'Dependências', isNew: true, t: 'Nenhuma vulnerabilidade conhecida nas dependências', h: '`pip-audit` sem alertas.' }
+    ]},
+    { id: 'sprint', short: 'Sprint Review', name: 'Sprint Review', goal: 'O que mostrar ao Product Owner e ao time?', items: [
+      { id: 's1', tag: 'Demo', t: 'A funcionalidade foi demonstrada rodando', h: 'Mostre o fluxo real, não só o código.' },
+      { id: 's2', tag: 'Aceite', t: 'O Product Owner confirmou os critérios de aceitação', h: '' },
+      { id: 's3', tag: 'Backlog', t: 'O feedback foi registrado no backlog', h: 'Cada pedido vira um item com título e prioridade.' },
+      { id: 's4', tag: 'Backlog', isNew: true, t: 'O que não ficou pronto voltou ao backlog com o motivo', h: 'Assim a próxima Sprint começa com o contexto certo.' }
+    ]},
+    { id: 'retro', short: 'Retro', name: 'Retrospectiva', goal: 'O que aprendemos para a próxima Sprint?', items: [
+      { id: 'x1', tag: 'Aprendizado', t: 'Registramos o que deu certo na revisão', h: '' },
+      { id: 'x2', tag: 'Aprendizado', t: 'Registramos o que pode melhorar', h: 'Processo, ferramentas e comunicação.' },
+      { id: 'x3', tag: 'Ação', t: 'Há pelo menos uma ação de melhoria com responsável e prazo', h: 'Exemplo: adicionar `ruff` ao CI até a próxima segunda.' },
+      { id: 'x4', tag: 'Checklist', isNew: true, t: 'Este checklist foi atualizado com o que aprendemos', h: 'Todo problema que escapou da revisão vira um item novo.' }
+    ]}
+  ];
+
+  var KEY = 'checklist-revisao-python-v1';
+  var state = { checks: {}, meta: {}, pending: false };
+  try {
+    var raw = localStorage.getItem(KEY);
+    if (raw) { var p = JSON.parse(raw); state.checks = p.checks || {}; state.meta = p.meta || {}; state.pending = !!p.pending; }
+  } catch (e) {}
+  function save() { try { localStorage.setItem(KEY, JSON.stringify(state)); } catch (e) {} }
+
+  function fmt(s) {
+    return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/`([^`]+)`/g, '<code>$1</code>');
+  }
+  function plain(s) { return s; }
+
+  var total = 0;
+  DATA.forEach(function (s) { total += s.items.length; });
+
+  // Montagem
+  var stagesEl = document.getElementById('stages');
+  var sectionsEl = document.getElementById('sections');
+  var sh = '', nh = '';
+  DATA.forEach(function (s) {
+    nh += '<a class="stage" href="#' + s.id + '" data-stage="' + s.id + '">' +
+      '<span class="stage-top"><span class="stage-name">' + s.short + '</span><span class="stage-n" data-n="' + s.id + '"></span></span>' +
+      '<span class="mini"><i data-mini="' + s.id + '"></i></span></a>';
+    sh += '<section class="sec" id="' + s.id + '" data-sec="' + s.id + '">' +
+      '<div class="hunk"><span class="hunk-mark">@@</span><h2>' + s.name + '</h2><span class="hunk-mark">@@</span><span class="n" data-count="' + s.id + '"></span></div>' +
+      '<p class="goal">' + s.goal + '</p><ul class="list">';
+    s.items.forEach(function (it) {
+      sh += '<li class="item" data-item="' + it.id + '"><label>' +
+        '<input class="cb" type="checkbox" id="cb-' + it.id + '" data-id="' + it.id + '">' +
+        '<span><span class="t">' + fmt(it.t) + '<span class="tags">' +
+        (it.isNew ? '<span class="tag new">Novo</span>' : '') +
+        '<span class="tag">' + it.tag + '</span></span></span>' +
+        (it.h ? '<span class="h">' + fmt(it.h) + '</span>' : '') +
+        '</span></label></li>';
+    });
+    sh += '</ul><p class="sec-empty">Tudo marcado nesta etapa.</p></section>';
+  });
+  stagesEl.innerHTML = nh;
+  sectionsEl.innerHTML = sh;
+
+  // Referências
+  var bar = document.getElementById('bar');
+  var pctEl = document.getElementById('pct');
+  var fillEl = document.getElementById('fill');
+  var trackEl = document.getElementById('track');
+  var countEl = document.getElementById('count');
+  var statusEl = document.getElementById('status');
+  var toastEl = document.getElementById('toast');
+
+  function render() {
+    var done = 0;
+    DATA.forEach(function (s) {
+      var d = 0;
+      s.items.forEach(function (it) {
+        var on = !!state.checks[it.id];
+        var li = document.querySelector('[data-item="' + it.id + '"]');
+        var cb = document.getElementById('cb-' + it.id);
+        if (li) li.classList.toggle('done', on);
+        if (cb) cb.checked = on;
+        if (on) d++;
+      });
+      done += d;
+      var n = s.items.length;
+      var full = d === n;
+      document.querySelector('[data-sec="' + s.id + '"]').classList.toggle('complete', full);
+      document.querySelector('[data-stage="' + s.id + '"]').classList.toggle('complete', full);
+      document.querySelector('[data-count="' + s.id + '"]').textContent = d + '/' + n;
+      document.querySelector('[data-n="' + s.id + '"]').textContent = d + '/' + n;
+      document.querySelector('[data-mini="' + s.id + '"]').style.width = (n ? Math.round(d / n * 100) : 0) + '%';
+    });
+    var pct = total ? Math.round(done / total * 100) : 0;
+    pctEl.textContent = pct + '%';
+    fillEl.style.width = pct + '%';
+    trackEl.setAttribute('aria-valuenow', String(pct));
+    countEl.textContent = done + ' de ' + total;
+    var left = total - done;
+    bar.classList.toggle('complete', left === 0);
+    statusEl.textContent = left === 0 ? 'Tudo marcado. Pronto para o merge.'
+      : done === 0 ? 'Nenhum item marcado ainda.'
+      : left === 1 ? 'Falta 1 item antes do merge.'
+      : 'Faltam ' + left + ' itens antes do merge.';
+    document.body.classList.toggle('only-pending', state.pending);
+    document.getElementById('f-all').setAttribute('aria-pressed', String(!state.pending));
+    document.getElementById('f-pending').setAttribute('aria-pressed', String(state.pending));
+  }
+
+  // Marcar itens
+  sectionsEl.addEventListener('change', function (e) {
+    var id = e.target && e.target.getAttribute('data-id');
+    if (!id) return;
+    if (e.target.checked) state.checks[id] = true; else delete state.checks[id];
+    save(); render();
+  });
+
+  // Identificação
+  ['sprint', 'story', 'reviewer'].forEach(function (k) {
+    var el = document.getElementById('meta-' + k);
+    el.value = state.meta[k] || '';
+    el.addEventListener('input', function () { state.meta[k] = el.value; save(); });
+  });
+
+  // Filtro
+  document.getElementById('f-all').addEventListener('click', function () { state.pending = false; save(); render(); });
+  document.getElementById('f-pending').addEventListener('click', function () { state.pending = true; save(); render(); });
+
+  // Limpar, com confirmação na própria página
+  var resetBtn = document.getElementById('reset');
+  var resetTimer = null;
+  resetBtn.addEventListener('click', function () {
+    if (resetBtn.classList.contains('danger')) {
+      clearTimeout(resetTimer);
+      state.checks = {};
+      resetBtn.classList.remove('danger');
+      resetBtn.textContent = 'Limpar marcações';
+      save(); render(); say('Marcações limpas');
+      return;
+    }
+    resetBtn.classList.add('danger');
+    resetBtn.textContent = 'Confirmar limpeza';
+    resetTimer = setTimeout(function () {
+      resetBtn.classList.remove('danger');
+      resetBtn.textContent = 'Limpar marcações';
+    }, 3500);
+  });
+
+  // Copiar em Markdown
+  function buildMarkdown() {
+    var out = ['# Checklist de revisão de código', ''];
+    var m = state.meta;
+    if (m.sprint) out.push('- **Sprint:** ' + m.sprint);
+    if (m.story) out.push('- **História:** ' + m.story);
+    if (m.reviewer) out.push('- **Revisor:** ' + m.reviewer);
+    var done = 0;
+    DATA.forEach(function (s) { s.items.forEach(function (it) { if (state.checks[it.id]) done++; }); });
+    out.push('- **Progresso:** ' + done + ' de ' + total + ' itens', '');
+    DATA.forEach(function (s) {
+      var d = s.items.filter(function (it) { return state.checks[it.id]; }).length;
+      out.push('## ' + s.name + ' (' + d + '/' + s.items.length + ')', '');
+      s.items.forEach(function (it) { out.push('- [' + (state.checks[it.id] ? 'x' : ' ') + '] ' + plain(it.t)); });
+      out.push('');
+    });
+    return out.join('\n');
+  }
+  var toastTimer = null;
+  function say(msg) {
+    toastEl.textContent = msg;
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(function () { toastEl.textContent = ''; }, 2500);
+  }
+  document.getElementById('copy').addEventListener('click', function () {
+    var md = buildMarkdown();
+    var fb = document.getElementById('fallback');
+    var ta = document.getElementById('mdout');
+    function fallback() {
+      ta.value = md; fb.hidden = false; ta.focus(); ta.select();
+    }
+    try {
+      navigator.clipboard.writeText(md).then(function () { fb.hidden = true; say('Copiado'); }, fallback);
+    } catch (e) { fallback(); }
+  });
+
+  render();
+})();
+</script>
