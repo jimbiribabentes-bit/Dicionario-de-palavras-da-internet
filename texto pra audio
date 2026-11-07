@@ -1,0 +1,535 @@
+import json
+import os
+import subprocess
+import sys
+from datetime import datetime
+from xml.sax.saxutils import escape
+
+import win32com.client
+
+# O tradutor é opcional: se a biblioteca não estiver instalada,
+# o programa funciona normalmente, só sem os comandos de tradução.
+try:
+    from deep_translator import GoogleTranslator
+    TRADUTOR_OK = True
+except ImportError:
+    TRADUTOR_OK = False
+
+PASTA = os.path.dirname(os.path.abspath(__file__))
+ARQUIVO_CONFIG = os.path.join(PASTA, "config_leitor.json")
+
+# código do idioma -> (nome em português, palavra que aparece no nome da voz)
+IDIOMAS = {
+    "en": ("inglês", "english"),
+    "es": ("espanhol", "spanish"),
+    "fr": ("francês", "french"),
+    "de": ("alemão", "german"),
+    "it": ("italiano", "italian"),
+    "ja": ("japonês", "japanese"),
+    "ko": ("coreano", "korean"),
+    "zh-cn": ("chinês", "chinese"),
+    "ru": ("russo", "russian"),
+    "pt": ("português", "portuguese"),
+    # Não existe voz em latim no Windows: usamos a voz em italiano,
+    # cuja pronúncia é parecida com a do latim eclesiástico.
+    "la": ("latim", "italian"),
+}
+
+# ---------- Vozes instaladas no Windows ----------
+_sapi = win32com.client.Dispatch("SAPI.SpVoice")
+vozes = _sapi.GetVoices()
+nomes_vozes = [vozes.Item(i).GetDescription() for i in range(vozes.Count)]
+
+# ---------- Configurações ----------
+PADRAO = {"voz": None, "rate": 0, "volume": 100, "tom": 0}
+config = dict(PADRAO)
+ultima_fala = ("", None)     # (texto, voz usada)
+idioma_ativo = None          # código do idioma do modo tradução (None = desligado)
+origem_ativa = "auto"        # idioma de origem ("auto" = o Google detecta sozinho)
+
+
+def limitar(valor, minimo, maximo):
+    return max(minimo, min(maximo, valor))
+
+
+def carregar_config():
+    """Carrega as configurações salvas da última vez (se existirem)."""
+    try:
+        with open(ARQUIVO_CONFIG, "r", encoding="utf-8") as f:
+            dados = json.load(f)
+        if dados.get("voz") in nomes_vozes:
+            config["voz"] = dados["voz"]
+        config["rate"] = limitar(int(dados.get("rate", 0)), -10, 10)
+        config["volume"] = limitar(int(dados.get("volume", 100)), 0, 100)
+        config["tom"] = limitar(int(dados.get("tom", 0)), -10, 10)
+        return True
+    except (OSError, ValueError, TypeError):
+        return False
+
+
+def salvar_config():
+    """Guarda as configurações para a próxima vez."""
+    try:
+        with open(ARQUIVO_CONFIG, "w", encoding="utf-8") as f:
+            json.dump(config, f, ensure_ascii=False, indent=2)
+    except OSError:
+        pass
+
+
+# ---------- Fala ----------
+def criar_voz(voz=None):
+    """Cria uma voz nova com as configurações atuais.
+    Se 'voz' for informada, usa ela no lugar da voz escolhida."""
+    v = win32com.client.Dispatch("SAPI.SpVoice")
+    nome_voz = voz or config["voz"]
+    if nome_voz is not None:
+        v.Voice = vozes.Item(nomes_vozes.index(nome_voz))
+    v.Rate = config["rate"]
+    v.Volume = config["volume"]
+    return v
+
+
+def dizer(v, texto):
+    """Fala o texto na voz 'v', aplicando o tom (agudo/grave) se houver."""
+    if config["tom"] != 0:
+        # 8 = SVSFIsXML: o texto é lido como XML do SAPI, que aceita <pitch>
+        v.Speak(f'<pitch absmiddle="{config["tom"]}">{escape(texto)}</pitch>', 8)
+    else:
+        v.Speak(texto)
+
+
+def falar(texto, voz=None):
+    """Fala o texto em voz alta."""
+    global ultima_fala
+    ultima_fala = (texto, voz)
+    try:
+        dizer(criar_voz(voz), texto)
+    except Exception as erro:
+        print(f"[Erro ao falar] {erro}")
+
+
+def salvar_audio(texto, voz=None):
+    """Grava o texto falado em um arquivo .wav."""
+    nome_arquivo = datetime.now().strftime("fala_%Y%m%d_%H%M%S.wav")
+    caminho = os.path.join(PASTA, nome_arquivo)
+    try:
+        v = criar_voz(voz)
+        fluxo = win32com.client.Dispatch("SAPI.SpFileStream")
+        fluxo.Open(caminho, 3)          # 3 = criar arquivo para escrita
+        v.AudioOutputStream = fluxo
+        dizer(v, texto)
+        fluxo.Close()
+        print(f"Áudio salvo em: {caminho}")
+    except Exception as erro:
+        print(f"[Erro ao salvar áudio] {erro}")
+
+
+# Código que roda em um processo separado a cada gravação com o pyttsx3
+# (o pyttsx3 no Windows costuma só funcionar na primeira vez por processo).
+CODIGO_SALVAR_PYTTSX3 = """
+import sys, json, pyttsx3
+d = json.loads(sys.stdin.read())
+engine = pyttsx3.init()
+if d["voz"]:
+    for v in engine.getProperty('voices'):
+        if v.name == d["voz"]:
+            engine.setProperty('voice', v.id)
+            break
+engine.setProperty('rate', d["rate"])
+engine.setProperty('volume', d["volume"])
+engine.save_to_file(d["texto"], d["caminho"])
+engine.runAndWait()
+"""
+
+
+def salvar_com_pyttsx3(texto, voz=None):
+    """Grava o texto em um arquivo .wav usando engine.save_to_file do pyttsx3."""
+    nome_arquivo = datetime.now().strftime("fala_pyttsx3_%Y%m%d_%H%M%S.wav")
+    caminho = os.path.join(PASTA, nome_arquivo)
+    dados = {
+        "texto": texto,
+        "caminho": caminho,
+        "voz": voz or config["voz"],
+        "rate": 200 + config["rate"] * 15,     # pyttsx3 usa palavras por minuto
+        "volume": config["volume"] / 100,      # pyttsx3 usa de 0.0 a 1.0
+    }
+    try:
+        resultado = subprocess.run(
+            [sys.executable, "-c", CODIGO_SALVAR_PYTTSX3],
+            input=json.dumps(dados),
+            text=True,
+            capture_output=True,
+        )
+    except OSError as erro:
+        print(f"[Erro ao salvar] {erro}")
+        return
+    if resultado.returncode != 0:
+        print(f"[Erro ao salvar] {resultado.stderr.strip()}")
+    elif not os.path.exists(caminho):
+        print("[Erro ao salvar] o arquivo não foi criado.")
+    else:
+        print(f"Áudio salvo em: {caminho}")
+
+
+def ler_arquivo(caminho):
+    """Lê em voz alta o conteúdo de um arquivo de texto."""
+    caminho = caminho.strip().strip('"')
+    if not os.path.isabs(caminho):
+        caminho = os.path.join(PASTA, caminho)
+    try:
+        try:
+            with open(caminho, "r", encoding="utf-8-sig") as f:
+                texto = f.read()
+        except UnicodeDecodeError:
+            with open(caminho, "r", encoding="latin-1") as f:
+                texto = f.read()
+    except OSError:
+        print(f"Não encontrei o arquivo: {caminho}")
+        return
+    if not texto.strip():
+        print("O arquivo está vazio.")
+        return
+    print(f"Lendo {len(texto)} caracteres de {os.path.basename(caminho)}...")
+    falar(texto)
+
+
+# ---------- Tradução ----------
+def para_google(codigo):
+    """Converte o código do programa para o código que o Google usa."""
+    return "zh-CN" if codigo == "zh-cn" else codigo
+
+
+def fonte():
+    """Idioma de origem usado na tradução."""
+    return "auto" if origem_ativa == "auto" else para_google(origem_ativa)
+
+
+def achar_voz_idioma(codigo):
+    """Procura uma voz instalada para o idioma; devolve o nome ou None."""
+    palavra = IDIOMAS[codigo][1]
+    for nome_voz in nomes_vozes:
+        if palavra in nome_voz.lower():
+            return nome_voz
+    return None
+
+
+def falar_traduzido(texto, codigo):
+    """Traduz o texto para o idioma e fala com uma voz desse idioma."""
+    if not TRADUTOR_OK:
+        print("Tradutor não instalado. Rode no terminal:")
+        print("  py -3.12 -m pip install deep-translator")
+        return
+    nome_idioma = IDIOMAS[codigo][0]
+    try:
+        traducao = GoogleTranslator(source=fonte(), target=para_google(codigo)).translate(texto)
+    except Exception as erro:
+        print(f"[Erro ao traduzir] {erro}")
+        print("Confira sua conexão com a internet.")
+        return
+    print(f"[{nome_idioma}] {traducao}")
+    voz = achar_voz_idioma(codigo)
+    if codigo == "la":
+        if voz:
+            print("(Lendo o latim com a voz em italiano, que tem pronúncia parecida.)")
+        else:
+            print("Aviso: instale uma voz em italiano no Windows para uma "
+                  "pronúncia melhor do latim.")
+    elif voz is None:
+        print(f"Aviso: não há voz em {nome_idioma} instalada no Windows, "
+              "então a pronúncia pode ficar estranha.")
+    falar(traducao, voz)
+
+
+def normalizar(texto):
+    return (texto or "").strip().lower().rstrip(".!?")
+
+
+def traduzir_automatico(texto):
+    """Detecta o idioma do texto e traduz para o português.
+    Se o texto já estiver em português, traduz para o inglês."""
+    if not TRADUTOR_OK:
+        print("Tradutor não instalado. Rode no terminal:")
+        print("  py -3.12 -m pip install deep-translator")
+        return
+    try:
+        destino = "pt"
+        traducao = GoogleTranslator(source=fonte(), target="pt").translate(texto)
+        if origem_ativa == "auto" and normalizar(traducao) == normalizar(texto):
+            # Veio igual: o texto já está em português ou o Google
+            # não reconheceu o idioma.
+            destino = "en"
+            traducao = GoogleTranslator(source="auto", target="en").translate(texto)
+            print("(O texto parece já estar em português ou o idioma não foi "
+                  "reconhecido; traduzi para o inglês. Se for latim ou outro "
+                  "idioma, use /origem la)")
+    except Exception as erro:
+        print(f"[Erro ao traduzir] {erro}")
+        print("Confira sua conexão com a internet.")
+        return
+    print(f"[{IDIOMAS[destino][0]}] {traducao}")
+    voz = achar_voz_idioma(destino)
+    if voz is None:
+        print(f"Aviso: não há voz em {IDIOMAS[destino][0]} instalada no Windows, "
+              "então a pronúncia pode ficar estranha.")
+    falar(traducao, voz)
+
+
+def listar_idiomas():
+    for codigo, (nome_idioma, _) in IDIOMAS.items():
+        tem_voz = "voz instalada" if achar_voz_idioma(codigo) else "sem voz instalada"
+        print(f"  {codigo:6} {nome_idioma:10} ({tem_voz})")
+
+
+# ---------- Exibição ----------
+def listar_vozes():
+    for i, nome_voz in enumerate(nomes_vozes):
+        marca = " (em uso)" if nome_voz == config["voz"] else ""
+        print(f"  {i}: {nome_voz}{marca}")
+
+
+def mostrar_config():
+    voz = config["voz"] or "voz padrão do sistema"
+    print(f"  Voz: {voz}")
+    print(f"  Velocidade: {config['rate']} (de -10 a 10)")
+    print(f"  Volume: {config['volume']} (de 0 a 100)")
+    print(f"  Tom: {config['tom']} (de -10 grave a 10 agudo)")
+    if idioma_ativo == "auto":
+        print("  Modo tradução: automático (detecta o idioma e traduz para o português)")
+    elif idioma_ativo:
+        print(f"  Modo tradução: {IDIOMAS[idioma_ativo][0]} ({idioma_ativo})")
+    else:
+        print("  Modo tradução: desligado")
+    origem = "detecção automática" if origem_ativa == "auto" else IDIOMAS[origem_ativa][0]
+    print(f"  Idioma de origem: {origem}")
+
+
+def mostrar_ajuda():
+    print("""
+Comandos disponíveis:
+  /ajuda                 mostra esta lista
+  /vozes                 lista as vozes instaladas
+  /voz N                 troca para a voz de número N
+  /portugues             escolhe uma voz em português (se existir)
+  /velocidade N          velocidade de -10 (lenta) a 10 (rápida)
+  /volume N              volume de 0 a 100
+  /tom N                 tom da voz de -10 (grave) a 10 (agudo)
+  /config                mostra as configurações atuais
+  /resetar               volta tudo ao padrão
+  /repetir               repete a última fala
+  /ler ARQUIVO.txt       lê um arquivo de texto em voz alta
+  /audio [texto]         salva em .wav o texto (ou a última fala)
+  /salvar [texto]        o mesmo, mas usando engine.save_to_file do pyttsx3
+
+Tradução (precisa de internet):
+  /idiomas               lista os idiomas disponíveis
+  /traduzir CODIGO texto traduz uma frase e fala  (ex.: /traduzir en bom dia)
+  /idioma CODIGO         liga o modo tradução: tudo que você digitar é
+                         traduzido e falado  (ex.: /idioma es)
+  /idioma auto           detecta o idioma do que você digitar e traduz para
+                         o português (se já for português, traduz para inglês)
+  /idioma off            desliga o modo tradução (volta a só ler o texto)
+  /origem CODIGO         fixa o idioma de origem, útil quando a detecção erra
+                         (ex.: /origem la para latim)
+  /origem auto           volta a detectar o idioma sozinho
+
+  sair                   encerra o programa
+Qualquer outra coisa que você digitar será lida em voz alta.
+""")
+
+
+def achar_voz_portugues():
+    for nome_voz in nomes_vozes:
+        if "portuguese" in nome_voz.lower() or "brazil" in nome_voz.lower():
+            return nome_voz
+    return None
+
+
+# ---------- Início ----------
+print("=== leitor_tradutor.py ===")
+if carregar_config():
+    print("(Configurações da última vez foram carregadas.)")
+if not TRADUTOR_OK:
+    print("Aviso: o tradutor não está instalado. Para ativar, rode:")
+    print("  py -3.12 -m pip install deep-translator")
+
+print("\nVozes instaladas:")
+listar_vozes()
+if achar_voz_portugues():
+    print("Dica: digite /portugues para usar uma voz em português.")
+
+falar("Olá! Eu sou o seu leitor de voz.")
+nome = input("\nQual é o seu nome? ").strip() or "amigo"
+falar(f"Prazer em conhecer você, {nome}!")
+
+mostrar_ajuda()
+
+# O programa já começa no modo automático (se o tradutor estiver instalado)
+if TRADUTOR_OK:
+    idioma_ativo = "auto"
+    print(">>> Modo automático LIGADO: digite em qualquer idioma "
+          "(ex.: Movere crus) e eu traduzo para o português.")
+    print(">>> Para só ler o texto sem traduzir, digite /idioma off\n")
+
+# ---------- Laço principal ----------
+try:
+    while True:
+        entrada = input("> ").strip()
+        if not entrada:
+            continue
+
+        partes = entrada.split(maxsplit=1)
+        comando = partes[0].lower()
+        argumento = partes[1] if len(partes) > 1 else ""
+
+        if comando == "sair":
+            falar(f"Até logo, {nome}!")
+            break
+
+        elif comando == "/ajuda":
+            mostrar_ajuda()
+
+        elif comando == "/vozes":
+            listar_vozes()
+
+        elif comando == "/voz":
+            try:
+                indice = int(argumento)
+                if 0 <= indice < len(nomes_vozes):
+                    config["voz"] = nomes_vozes[indice]
+                    salvar_config()
+                    print(f"Voz alterada para: {nomes_vozes[indice]}")
+                    falar("Esta é a nova voz.")
+                else:
+                    print("Número inválido. Use /vozes para ver a lista.")
+            except ValueError:
+                print("Use: /voz 1")
+
+        elif comando == "/portugues":
+            voz_pt = achar_voz_portugues()
+            if voz_pt:
+                config["voz"] = voz_pt
+                salvar_config()
+                print(f"Voz alterada para: {voz_pt}")
+                falar("Agora estou falando em português.")
+            else:
+                print("Nenhuma voz em português instalada no Windows.")
+
+        elif comando == "/velocidade":
+            try:
+                config["rate"] = limitar(int(argumento), -10, 10)
+                salvar_config()
+                print(f"Velocidade: {config['rate']}")
+                falar("Velocidade alterada.")
+            except ValueError:
+                print("Use: /velocidade 3  (de -10 a 10)")
+
+        elif comando == "/volume":
+            try:
+                config["volume"] = limitar(int(argumento), 0, 100)
+                salvar_config()
+                print(f"Volume: {config['volume']}")
+                falar("Volume alterado.")
+            except ValueError:
+                print("Use: /volume 50  (de 0 a 100)")
+
+        elif comando == "/tom":
+            try:
+                config["tom"] = limitar(int(argumento), -10, 10)
+                salvar_config()
+                print(f"Tom: {config['tom']}")
+                falar("Tom alterado.")
+            except ValueError:
+                print("Use: /tom 8  (de -10 grave a 10 agudo)")
+
+        elif comando == "/config":
+            mostrar_config()
+
+        elif comando == "/resetar":
+            config.update(PADRAO)
+            idioma_ativo = None
+            origem_ativa = "auto"
+            salvar_config()
+            print("Configurações voltaram ao padrão.")
+            falar("Configurações restauradas.")
+
+        elif comando == "/repetir":
+            if ultima_fala[0]:
+                falar(*ultima_fala)
+            else:
+                print("Ainda não há nada para repetir.")
+
+        elif comando == "/ler":
+            if argumento:
+                ler_arquivo(argumento)
+            else:
+                print("Use: /ler texto.txt")
+
+        elif comando == "/audio":
+            if argumento:
+                salvar_audio(argumento)
+            elif ultima_fala[0]:
+                salvar_audio(*ultima_fala)
+            else:
+                print("Digite o texto: /audio olá, tudo bem?")
+
+        elif comando == "/salvar":
+            if argumento:
+                salvar_com_pyttsx3(argumento)
+            elif ultima_fala[0]:
+                salvar_com_pyttsx3(*ultima_fala)
+            else:
+                print("Digite o texto: /salvar olá, tudo bem?")
+
+        elif comando == "/origem":
+            codigo = argumento.lower()
+            if codigo in ("auto", ""):
+                origem_ativa = "auto"
+                print("Idioma de origem: detectado automaticamente.")
+            elif codigo in IDIOMAS:
+                origem_ativa = codigo
+                print(f"Idioma de origem fixado em {IDIOMAS[codigo][0]}. "
+                      "Use /origem auto para voltar à detecção automática.")
+            else:
+                print("Idioma desconhecido. Veja os códigos em /idiomas.")
+
+        elif comando == "/idiomas":
+            listar_idiomas()
+
+        elif comando == "/traduzir":
+            sub = argumento.split(maxsplit=1)
+            if len(sub) == 2 and sub[0].lower() in IDIOMAS:
+                falar_traduzido(sub[1], sub[0].lower())
+            else:
+                print("Use: /traduzir en bom dia   (veja os códigos em /idiomas)")
+
+        elif comando == "/idioma":
+            codigo = argumento.lower()
+            if codigo in ("off", "nenhum", ""):
+                idioma_ativo = None
+                print("Modo tradução desligado.")
+            elif codigo == "auto":
+                idioma_ativo = "auto"
+                print("Modo automático ligado: digite em qualquer idioma "
+                      "e eu traduzo para o português.")
+            elif codigo in IDIOMAS:
+                idioma_ativo = codigo
+                print(f"Modo tradução ligado: tudo que você digitar será "
+                      f"traduzido para {IDIOMAS[codigo][0]}.")
+                if achar_voz_idioma(codigo) is None:
+                    print("Aviso: não há voz desse idioma instalada no Windows.")
+            else:
+                print("Idioma desconhecido. Veja os códigos em /idiomas.")
+
+        elif comando.startswith("/"):
+            print("Comando desconhecido. Digite /ajuda para ver a lista.")
+
+        else:
+            if idioma_ativo == "auto":
+                traduzir_automatico(entrada)
+            elif idioma_ativo:
+                falar_traduzido(entrada, idioma_ativo)
+            else:
+                falar(entrada)
+
+except (KeyboardInterrupt, EOFError):
+    print("\nPrograma encerrado.")
