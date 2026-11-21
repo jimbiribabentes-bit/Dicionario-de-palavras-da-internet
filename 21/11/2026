@@ -1,0 +1,85 @@
+import asyncio
+import os
+import aiohttp
+import discord
+from discord.ext import commands
+import pyttsx3
+
+TOKEN = os.getenv("DISCORD_TOKEN", "SEU_TOKEN_AQUI")
+
+intents = discord.Intents.default()
+intents.message_content = True
+
+bot = commands.Bot(command_prefix="!", intents=intents)
+
+# Inicializa o motor de síntese de fala local (pyttsx3)
+engine = pyttsx3.init()
+engine.setProperty("rate", 165)  # Velocidade da fala (palavras por minuto)
+
+
+def speak(text: str):
+    """Converte uma string em fala em voz alta usando pyttsx3."""
+    engine.say(text)
+    engine.runAndWait()
+
+
+async def buscar_fato(idioma: str = "pt") -> dict | None:
+    """Busca um fato aleatório na API Useless Facts."""
+    url = f"https://uselessfacts.jsph.pl/api/v2/facts/random?language={idioma}"
+    timeout = aiohttp.ClientTimeout(total=10)
+
+    async with aiohttp.ClientSession(timeout=timeout) as session:
+        async with session.get(url) as resp:
+            if resp.status != 200:
+                print(f"Erro na API: status_code {resp.status}")
+                return None
+
+            dados = await resp.json()
+            print("Resposta completa da API:", dados)
+            return dados
+
+
+@bot.event
+async def on_ready():
+    print(f"Bot conectado como {bot.user} (ID: {bot.user.id})")
+
+
+@bot.command(name="start")
+async def start_cmd(ctx: commands.Context):
+    await ctx.send(
+        f"Olá, {ctx.author.mention}! Estou online.\n"
+        "Use `!fact` para receber uma curiosidade aleatória!"
+    )
+
+
+@bot.command(name="fact")
+async def fact_cmd(ctx: commands.Context):
+    async with ctx.typing():
+        dados = await buscar_fato(idioma="pt")
+
+        # Caso a API não tenha fato em pt no momento, tenta em inglês como fallback
+        if not dados or "text" not in dados:
+            dados = await buscar_fato(idioma="en")
+
+        if not dados or "text" not in dados:
+            await ctx.send(
+                "Não foi possível obter um fato interessante agora (status diferente de 200 ou resposta inválida)."
+            )
+            return
+
+        fato_texto = dados["text"]
+        fonte = dados.get("source", "Desconhecida")
+        permalink = dados.get("permalink", "")
+
+        mensagem = f"**Você sabia?**\n{fato_texto}\n*Fonte:* {fonte}"
+        if permalink:
+            mensagem += f" | {permalink}"
+
+        # Envia a mensagem no Discord e lê em voz alta no computador sem travar o loop assíncrono
+        await ctx.send(mensagem)
+        loop = asyncio.get_running_loop()
+        await loop.run_in_executor(None, speak, fato_texto)
+
+
+if __name__ == "__main__":
+    bot.run(TOKEN)
