@@ -1,0 +1,289 @@
+"""Alerta Verde: moradores registram problemas climáticos do seu bairro.
+
+Como rodar:
+    python alerta_verde.py           # começa vazio
+    python alerta_verde.py --demo    # com dados de exemplo (não são reais)
+    python alerta_verde.py --porta=9000   # escolhe outra porta
+
+Depois abra http://127.0.0.1:8080 no navegador. Para encerrar: Ctrl+C.
+Usa apenas a biblioteca padrão do Python (3.8 ou mais novo).
+"""
+
+import sqlite3
+import sys
+from contextlib import closing
+from datetime import datetime
+from html import escape
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import parse_qs, urlparse
+
+BANCO = "alerta_verde.db"
+ENDERECO = ("127.0.0.1", 8080)
+
+# tipo -> o que fazer
+TIPOS = {
+    "Queimada": "Afaste-se da fumaça e ligue para os Bombeiros (193).",
+    "Alagamento": "Não atravesse a água. Procure um lugar alto e ligue 199 (Defesa Civil).",
+    "Calor extremo": "Beba água, evite o sol forte e cuide de idosos e crianças.",
+    "Seca / falta de água": "Economize água e avise a prefeitura ou a companhia de água.",
+    "Desmatamento": "Não confronte ninguém. Denuncie ao órgão ambiental da sua região.",
+    "Lixo irregular": "Não queime o lixo. Peça a coleta à prefeitura.",
+}
+
+EXEMPLOS = [
+    ("Alagamento", "Centro", "Rua principal alagada depois da chuva.", 3),
+    ("Queimada", "Vila Nova", "Fumaça forte em um terreno baldio.", 2),
+    ("Lixo irregular", "Centro", "Entulho entupindo o bueiro.", 1),
+    ("Calor extremo", "Jardim das Flores", "Ponto de ônibus sem nenhuma sombra.", 1),
+]
+
+
+# ---------- banco de dados ----------
+
+def executar(banco, sql, valores=()):
+    """Executa um comando SQL e devolve as linhas encontradas."""
+    with closing(sqlite3.connect(banco)) as conexao:
+        conexao.row_factory = sqlite3.Row
+        with conexao:  # salva as alterações automaticamente
+            return conexao.execute(sql, valores).fetchall()
+
+
+def criar_banco(banco):
+    executar(banco, """
+        CREATE TABLE IF NOT EXISTS relatos (
+            id            INTEGER PRIMARY KEY AUTOINCREMENT,
+            tipo          TEXT    NOT NULL,
+            bairro        TEXT    NOT NULL,
+            descricao     TEXT    NOT NULL,
+            data          TEXT    NOT NULL,
+            confirmacoes  INTEGER NOT NULL DEFAULT 1,
+            resolvido     INTEGER NOT NULL DEFAULT 0
+        )""")
+
+
+def adicionar_relato(banco, tipo, bairro, descricao, confirmacoes=1):
+    # "jardim  das flores" vira "Jardim das Flores"
+    bairro = " ".join(p if p in ("da", "das", "de", "do", "dos") else p.capitalize()
+                      for p in bairro.lower().split())
+    descricao = descricao.strip()
+    if tipo not in TIPOS:
+        raise ValueError("Escolha um tipo de ocorrência.")
+    if not 2 <= len(bairro) <= 60:
+        raise ValueError("O bairro deve ter de 2 a 60 letras.")
+    if not 5 <= len(descricao) <= 300:
+        raise ValueError("A descrição deve ter de 5 a 300 caracteres.")
+    agora = datetime.now().strftime("%d/%m/%Y %H:%M")
+    executar(banco,
+             "INSERT INTO relatos (tipo, bairro, descricao, data, confirmacoes) "
+             "VALUES (?, ?, ?, ?, ?)",
+             (tipo, bairro, descricao, agora, confirmacoes))
+
+
+def listar_relatos(banco, bairro=""):
+    sql = "SELECT * FROM relatos"
+    valores = ()
+    if bairro:
+        sql += " WHERE bairro = ?"
+        valores = (bairro,)
+    sql += " ORDER BY resolvido, confirmacoes DESC, id DESC"
+    return executar(banco, sql, valores)
+
+
+def confirmar(banco, relato_id):
+    executar(banco, "UPDATE relatos SET confirmacoes = confirmacoes + 1 "
+                    "WHERE id = ? AND resolvido = 0", (relato_id,))
+
+
+def resolver(banco, relato_id):
+    executar(banco, "UPDATE relatos SET resolvido = 1 WHERE id = ?", (relato_id,))
+
+
+def resumo_por_bairro(banco):
+    return executar(banco, """
+        SELECT bairro, COUNT(*) AS ocorrencias, SUM(confirmacoes) AS confirmacoes
+        FROM relatos WHERE resolvido = 0
+        GROUP BY bairro ORDER BY confirmacoes DESC, bairro""")
+
+
+def nivel_de_alerta(confirmacoes):
+    """Regra simples do protótipo: mais confirmações, alerta mais alto."""
+    if confirmacoes >= 5:
+        return "Alto", "alto"
+    if confirmacoes >= 3:
+        return "Médio", "medio"
+    return "Baixo", "baixo"
+
+
+# ---------- páginas ----------
+
+ESTILO = """
+body{font-family:system-ui,sans-serif;background:#eef4f0;color:#14261d;margin:0}
+header{background:#14532d;color:#fff;padding:24px 16px;text-align:center}
+header h1{margin:0}
+main{max-width:720px;margin:auto;padding:16px}
+section,article{background:#fff;border-radius:10px;padding:16px;margin-bottom:16px}
+h2{font-size:1.1rem;margin-top:0}
+label{display:block;font-weight:600;margin:10px 0 4px}
+input,select,textarea{width:100%;box-sizing:border-box;padding:9px;font:inherit;
+  border:1px solid #9bb5a6;border-radius:6px}
+button{background:#15803d;color:#fff;border:0;border-radius:6px;padding:9px 14px;
+  font:inherit;cursor:pointer;margin-top:10px}
+article form{display:inline}
+table{width:100%;border-collapse:collapse}
+td,th{text-align:left;padding:6px;border-bottom:1px solid #dde8e1}
+.selo{border-radius:20px;padding:2px 10px;font-size:.85rem;font-weight:600}
+.alto{background:#fecaca;color:#7f1d1d}.medio{background:#fde68a;color:#713f12}
+.baixo{background:#bbf7d0;color:#14532d}.resolvido{opacity:.6}
+.erro{background:#fecaca;color:#7f1d1d}
+p,td{overflow-wrap:anywhere}
+"""
+
+
+def botao(acao, relato_id, texto):
+    return (f'<form method="post" action="/{acao}">'
+            f'<input type="hidden" name="id" value="{relato_id}">'
+            f'<button>{texto}</button></form> ')
+
+
+def cartao(r):
+    if r["resolvido"]:
+        selo = '<span class="selo baixo">Resolvido</span>'
+        acoes, classe, dica = "", "resolvido", ""
+    else:
+        nome, cor = nivel_de_alerta(r["confirmacoes"])
+        selo = f'<span class="selo {cor}">Alerta {nome}</span>'
+        acoes = (botao("confirmar", r["id"], "Eu também vi") +
+                 botao("resolver", r["id"], "Marcar como resolvido"))
+        classe = ""
+        dica = f'<p><strong>O que fazer:</strong> {TIPOS[r["tipo"]]}</p>'
+    return (f'<article class="{classe}">{selo}'
+            f'<h2>{escape(r["tipo"])} em {escape(r["bairro"])}</h2>'
+            f'<p>{escape(r["descricao"])}</p>'
+            f'<small>{r["data"]} · {r["confirmacoes"]} confirmação(ões)</small>'
+            f'{dica}{acoes}</article>')
+
+
+def pagina(banco, bairro="", erro=""):
+    opcoes = "".join(f"<option>{t}</option>" for t in TIPOS)
+    linhas = "".join(
+        f'<tr><td>{escape(b["bairro"])}</td><td>{b["ocorrencias"]}</td>'
+        f'<td>{b["confirmacoes"]}</td></tr>'
+        for b in resumo_por_bairro(banco))
+    bairros = "".join(
+        f'<option{" selected" if b["bairro"] == bairro else ""}>{escape(b["bairro"])}</option>'
+        for b in executar(banco, "SELECT DISTINCT bairro FROM relatos ORDER BY bairro"))
+    cartoes = "".join(cartao(r) for r in listar_relatos(banco, bairro))
+    aviso = f'<section class="erro" role="alert">{escape(erro)}</section>' if erro else ""
+
+    return f"""<!doctype html>
+<html lang="pt-BR"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Alerta Verde</title><style>{ESTILO}</style></head><body>
+<header><h1>Alerta Verde</h1><p>O clima do seu bairro, contado por quem mora nele</p></header>
+<main>{aviso}
+<section><h2>Registrar ocorrência</h2>
+<form method="post" action="/novo">
+<label for="tipo">Tipo</label><select id="tipo" name="tipo">{opcoes}</select>
+<label for="bairro">Bairro</label><input id="bairro" name="bairro" required maxlength="60">
+<label for="descricao">O que está acontecendo?</label>
+<textarea id="descricao" name="descricao" required minlength="5" maxlength="300"></textarea>
+<button>Enviar alerta</button></form></section>
+
+<section><h2>Situação por bairro</h2>
+<table><tr><th>Bairro</th><th>Ocorrências abertas</th><th>Confirmações</th></tr>
+{linhas or '<tr><td colspan="3">Nenhuma ocorrência aberta.</td></tr>'}</table></section>
+
+<section><form method="get" action="/"><label for="filtro">Filtrar por bairro</label>
+<select id="filtro" name="bairro"><option value="">Todos</option>{bairros}</select>
+<button>Filtrar</button></form></section>
+
+{cartoes or '<section>Nenhum relato ainda. Registre o primeiro acima.</section>'}
+<p><small>Protótipo de hackathon. Em emergências, ligue 193 (Bombeiros)
+ou 199 (Defesa Civil).</small></p>
+</main></body></html>"""
+
+
+# ---------- servidor ----------
+
+class Servidor(BaseHTTPRequestHandler):
+    banco = BANCO
+
+    def responder(self, conteudo, status=200):
+        dados = conteudo.encode("utf-8")
+        self.send_response(status)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Content-Length", str(len(dados)))
+        self.end_headers()
+        self.wfile.write(dados)
+
+    def do_GET(self):
+        url = urlparse(self.path)
+        if url.path != "/":
+            self.send_error(404)
+            return
+        bairro = parse_qs(url.query).get("bairro", [""])[0]
+        self.responder(pagina(self.banco, bairro))
+
+    def do_POST(self):
+        try:
+            tamanho = int(self.headers.get("Content-Length", 0))
+            if not 0 <= tamanho <= 10_000:
+                raise ValueError("Envio grande demais.")
+            corpo = self.rfile.read(tamanho).decode("utf-8")
+            form = {k: v[0] for k, v in parse_qs(corpo).items()}
+
+            if self.path == "/novo":
+                adicionar_relato(self.banco, form.get("tipo", ""),
+                                 form.get("bairro", ""), form.get("descricao", ""))
+            elif self.path in ("/confirmar", "/resolver"):
+                acao = confirmar if self.path == "/confirmar" else resolver
+                relato_id = form.get("id", "")
+                if not (relato_id.isdecimal() and len(relato_id) <= 18):
+                    raise ValueError("Relato inválido.")
+                acao(self.banco, int(relato_id))
+            else:
+                self.send_error(404)
+                return
+        except ValueError as erro:
+            self.responder(pagina(self.banco, erro=str(erro)), 400)
+            return
+
+        # volta para a página inicial (evita reenvio ao atualizar)
+        self.send_response(303)
+        self.send_header("Location", "/")
+        self.end_headers()
+
+
+def main():
+    demo = "--demo" in sys.argv
+    # o modo demonstração usa um banco separado, para não misturar com dados reais
+    Servidor.banco = "alerta_verde_demo.db" if demo else BANCO
+    criar_banco(Servidor.banco)
+
+    host, porta = ENDERECO
+    for argumento in sys.argv[1:]:
+        if argumento.startswith("--porta="):
+            valor = argumento.split("=", 1)[1]
+            if not (valor.isdecimal() and 1024 <= int(valor) <= 65535):
+                sys.exit("A porta deve ser um número de 1024 a 65535.")
+            porta = int(valor)
+
+    if demo and not listar_relatos(Servidor.banco):
+        for tipo, bairro, descricao, confirmacoes in EXEMPLOS:
+            adicionar_relato(Servidor.banco, tipo, bairro,
+                             "[Exemplo] " + descricao, confirmacoes)
+
+    try:
+        servidor = ThreadingHTTPServer((host, porta), Servidor)
+    except OSError:
+        sys.exit(f"Não consegui usar a porta {porta}. Tente outra, por exemplo --porta=9000")
+
+    print(f"Alerta Verde rodando em http://{host}:{porta}  (Ctrl+C para sair)")
+    try:
+        servidor.serve_forever()
+    except KeyboardInterrupt:
+        print("\nServidor encerrado.")
+
+
+if __name__ == "__main__":
+    main()
