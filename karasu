@@ -1,0 +1,29 @@
+from flask import Flask, render_template, request
+
+app = Flask(__name__)
+
+# Dados iniciais. Na próxima etapa, podem ir para um arquivo ou banco de dados.
+DICAS = {
+    "papel": "Descarte seco e limpo na coleta de recicláveis.",
+    "plastico": "Esvazie e enxágue a embalagem antes de descartar.",
+    "vidro": "Embale cacos com cuidado para proteger os coletores.",
+    "pilha": "Não jogue no lixo comum: leve a um ponto de coleta.",
+}
+
+
+def buscar_dica(material):
+    """Retorna a dica do material ou None se ele não estiver cadastrado."""
+    chave = material.strip().lower().replace("á", "a")
+    return DICAS.get(chave)
+
+
+@app.route("/")
+def inicio():
+    material = request.args.get("material", "")
+    dica = buscar_dica(material)
+    return render_template("index.html", material=material, dica=dica)
+
+
+if __name__ == "__main__":
+    app.run(debug=True)
+
