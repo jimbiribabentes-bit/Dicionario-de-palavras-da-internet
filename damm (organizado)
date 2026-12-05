@@ -1,0 +1,213 @@
+```python
+import asyncio
+import os
+import urllib.parse
+from collections import defaultdict
+from dataclasses import dataclass
+
+import aiohttp
+import discord
+from discord.ext import commands
+from gtts import gTTS
+
+
+# ============================================================
+# CONFIGURAÇÕES
+# ============================================================
+
+TOKEN = os.getenv("DISCORD_TOKEN", "SEU_TOKEN_AQUI")
+PREFIXO = "!"
+IDIOMA = "pt"
+TIMEOUT_HTTP = 10  # segundos
+
+intents = discord.Intents.default()
+intents.message_content = True
+intents.voice_states = True
+
+bot = commands.Bot(command_prefix=PREFIXO, intents=intents)
+
+
+# ============================================================
+# CLIMA
+# ============================================================
+
+@dataclass
+class Clima:
+    cidade: str
+    pais: str
+    condicao: str
+    temperatura: str
+    sensacao: str
+    minima: str
+    maxima: str
+    umidade: str
+    chance_chuva: int
+    vento_kmh: str
+    direcao_vento: str
+
+    @property
+    def local(self) -> str:
+        return f"{self.cidade} ({self.pais})" if self.pais else self.cidade
+
+    def texto_chat(self) -> str:
+        return (
+            f"**Clima em {self.local}:**\n"
+            f"• Condição: {self.condicao}\n"
+            f"• Atual: {self.temperatura}°C (sensação de {self.sensacao}°C)\n"
+            f"• Mínima / Máxima hoje: {self.minima}°C / {self.maxima}°C\n"
+            f"• Umidade: {self.umidade}% | Chance de chuva: {self.chance_chuva}%\n"
+            f"• Vento: {self.vento_kmh} km/h ({self.direcao_vento})"
+        )
+
+    def texto_voz(self) -> str:
+        return (
+            f"Em {self.cidade}, faz {self.temperatura} graus agora, "
+            f"com sensação de {self.sensacao} graus e {self.condicao}. "
+            f"A mínima hoje é de {self.minima} graus e a máxima de {self.maxima} graus, "
+            f"com chance de chuva de {self.chance_chuva} por cento "
+            f"e ventos de {self.vento_kmh} quilômetros por hora."
+        )
+
+
+def primeiro(dados: dict, chave: str) -> dict:
+    """Primeiro item de uma lista da resposta, ou {} se não existir."""
+    return (dados.get(chave) or [{}])[0]
+
+
+def interpretar_clima(cidade: str, dados: dict) -> Clima:
+    atual = dados["current_condition"][0]
+    hoje = primeiro(dados, "weather")
+    area = primeiro(dados, "nearest_area")
+    descricao = primeiro(atual, f"lang_{IDIOMA}") or primeiro(atual, "weatherDesc")
+
+    chances_chuva = [
+        int(hora["chanceofrain"])
+        for hora in hoje.get("hourly", [])
+        if str(hora.get("chanceofrain", "")).isdigit()
+    ]
+
+    return Clima(
+        cidade=primeiro(area, "areaName").get("value", cidade),
+        pais=primeiro(area, "country").get("value", ""),
+        condicao=descricao.get("value", "indisponível"),
+        temperatura=atual.get("temp_C", "?"),
+        sensacao=atual.get("FeelsLikeC", "?"),
+        minima=hoje.get("mintempC", "?"),
+        maxima=hoje.get("maxtempC", "?"),
+        umidade=atual.get("humidity", "?"),
+        chance_chuva=max(chances_chuva, default=0),
+        vento_kmh=atual.get("windspeedKmph", "?"),
+        direcao_vento=atual.get("winddir16Point", ""),
+    )
+
+
+async def buscar_clima(cidade: str) -> Clima | None:
+    """Retorna o clima da cidade, ou None se a consulta falhar."""
+    url = f"https://wttr.in/{urllib.parse.quote(cidade)}?format=j1&lang={IDIOMA}"
+    timeout = aiohttp.ClientTimeout(total=TIMEOUT_HTTP)
+
+    try:
+        async with aiohttp.ClientSession(timeout=timeout) as session:
+            async with session.get(url) as resp:
+                if resp.status != 200:
+                    return None
+                dados = await resp.json(content_type=None)
+        return interpretar_clima(cidade, dados)
+    except (aiohttp.ClientError, asyncio.TimeoutError, ValueError, KeyError, IndexError):
+        return None
+
+
+# ============================================================
+# VOZ
+# ============================================================
+
+# Um lock por servidor, para dois pedidos não disputarem a conexão de voz
+locks_voz: defaultdict[int, asyncio.Lock] = defaultdict(asyncio.Lock)
+
+
+def gerar_audio(texto: str, arquivo: str) -> None:
+    gTTS(text=texto, lang=IDIOMA, slow=False).save(arquivo)
+
+
+async def tocar_audio(vc: discord.VoiceClient, arquivo: str) -> None:
+    """Toca o arquivo e só retorna quando a reprodução terminar."""
+    loop = asyncio.get_running_loop()
+    fim = asyncio.Event()
+
+    def ao_terminar(erro: Exception | None) -> None:
+        if erro:
+            print(f"Erro na reprodução de áudio: {erro}")
+        loop.call_soon_threadsafe(fim.set)
+
+    vc.play(discord.FFmpegPCMAudio(arquivo), after=ao_terminar)
+    await fim.wait()
+
+
+async def falar_no_canal(ctx: commands.Context, mensagem: str) -> None:
+    """Fala a mensagem no canal de voz do autor, se ele estiver em um."""
+    estado_voz = getattr(ctx.author, "voice", None)  # não existe em mensagens diretas
+    if not estado_voz or not estado_voz.channel:
+        return
+
+    canal = estado_voz.channel
+
+    async with locks_voz[ctx.guild.id]:
+        arquivo = f"clima_{ctx.message.id}.mp3"
+        try:
+            await asyncio.to_thread(gerar_audio, mensagem, arquivo)
+
+            vc = ctx.voice_client
+            if vc is None:
+                vc = await canal.connect()
+            elif vc.channel != canal:
+                await vc.move_to(canal)
+
+            await tocar_audio(vc, arquivo)
+        finally:
+            if ctx.voice_client:
+                await ctx.voice_client.disconnect()
+            if os.path.exists(arquivo):
+                os.remove(arquivo)
+
+
+# ============================================================
+# EVENTOS E COMANDOS
+# ============================================================
+
+@bot.event
+async def on_ready():
+    print(f"Bot conectado como {bot.user} (ID: {bot.user.id})")
+
+
+@bot.command(name="start")
+async def start_cmd(ctx: commands.Context):
+    await ctx.send(
+        f"Olá, {ctx.author.mention}! Bot online. "
+        f"Use `{PREFIXO}weather <cidade>` para ver a previsão do tempo."
+    )
+
+
+@bot.command(name="weather")
+async def weather_cmd(ctx: commands.Context, *, cidade: str | None = None):
+    if not cidade:
+        await ctx.send(f"Informe uma cidade. Exemplo: `{PREFIXO}weather Manaus`")
+        return
+
+    async with ctx.typing():
+        clima = await buscar_clima(cidade)
+
+    if clima is None:
+        await ctx.send(f"Não consegui obter o clima para **{cidade}**.")
+        return
+
+    await ctx.send(clima.texto_chat())
+    await falar_no_canal(ctx, clima.texto_voz())
+
+
+# ============================================================
+# INICIALIZAÇÃO
+# ============================================================
+
+if __name__ == "__main__":
+    bot.run(TOKEN)
+```
